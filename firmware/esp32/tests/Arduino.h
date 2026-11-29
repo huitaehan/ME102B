@@ -14,14 +14,30 @@
 
 static uint32_t mockMillis=0;
 static int outputWrites=0, outputPinSetups=0;
+static int analogReads=0;
+static int pwmValues[40]={};
+static int digitalValues[40]={};
+static bool mockLowPins[40]={};
+static uint32_t mockMicrosOffset=0;
+static int risingEdges[40]={};
 inline uint32_t millis() { return mockMillis; }
-inline uint32_t micros() { return mockMillis*1000; }
+inline uint32_t micros() { return mockMillis*1000+mockMicrosOffset; }
 inline void delay(unsigned long ms) { mockMillis+=ms; }
 inline void delayMicroseconds(unsigned int) {}
 inline void pinMode(int, int mode) { if(mode==OUTPUT) ++outputPinSetups; }
-inline void digitalWrite(int, int) { ++outputWrites; }
-inline int digitalRead(int) { return HIGH; }
-inline int analogRead(int) { return 0; }
+inline void digitalWrite(int pin, int value) {
+  ++outputWrites;
+  if(pin>=0 && pin<40) {
+    if(value==HIGH && digitalValues[pin]==LOW) ++risingEdges[pin];
+    digitalValues[pin]=value;
+  }
+}
+inline void analogWrite(int pin, int duty) {
+  ++outputWrites;
+  if(pin>=0 && pin<40) pwmValues[pin]=duty;
+}
+inline int digitalRead(int pin) { return pin>=0 && pin<40 && mockLowPins[pin]?LOW:HIGH; }
+inline int analogRead(int) { ++analogReads; return 0; }
 inline void analogReadResolution(int) {}
 
 struct MockSerial {

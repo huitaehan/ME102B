@@ -6,6 +6,7 @@
   "camera_to_pivot_up_m": 0.20,
   "pivot_to_nozzle_exit_m": 0.0,
   "jet_speed_m_s": 5.0,
-  "min_elevation_deg": 5.0,
-  "max_elevation_deg": 85.0
+  "min_elevation_deg": 0.0,
+  "max_elevation_deg": 85.0,
+  "target_height_tolerance_m": 0.01
 }

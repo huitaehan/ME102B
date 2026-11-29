@@ -25,6 +25,7 @@ constexpr float MOCK_MAX_TURN_DEG_S=30.0f, BASE_TOLERANCE_DEG=3.0f;
 constexpr uint32_t BASE_SETTLE_MS=500, BASE_TIMEOUT_MS=15000;
 // Starting values for VISUAL feedback, not calibrated wheel speed/RPM.
 constexpr uint32_t TRACK_FRESH_MS=500, TURN_PAUSE_MS=300, TURN_SETTLE_MS=600;
+constexpr uint32_t TARGET_MEMORY_MS=3000; // remember presence, not a fresh bearing
 constexpr int TURN_MIN_PWM=45, TURN_MAX_PWM=65;
 
 constexpr int STEP_PIN=RoverPins::STEP, DIR_PIN=RoverPins::DIR, ENABLE_PIN=RoverPins::STEP_ENABLE;
@@ -42,7 +43,7 @@ constexpr bool CALIBRATED=false;
 constexpr int MOTOR_FULL_STEPS_PER_REV=200, DRIVER_MICROSTEPS=1;
 constexpr float TURRET_GEAR_RATIO=1.0f;
 constexpr float STEPS_PER_DEGREE=MOTOR_FULL_STEPS_PER_REV*DRIVER_MICROSTEPS*TURRET_GEAR_RATIO/360.0f;
-constexpr float MIN_ANGLE=5, MAX_ANGLE=85;
+constexpr float MIN_ANGLE=0, MAX_ANGLE=85;
 constexpr float MIN_RANGE_M=0.10f, MAX_RANGE_M=2.0f;
 constexpr uint32_t AIM_TIMEOUT_MS=3000;
 
@@ -81,6 +82,7 @@ float mockLeftM=0, mockRightM=0, mockLeftSpeed=0, mockRightSpeed=0;
 bool trackingSession=false, physicalAligned=false, wheelPulseActive=false, wheelWaitAfterPulse=false;
 uint32_t physicalCenteredSince=0, physicalCenteredFrames=0, physicalCheckedFrame=0;
 uint32_t wheelPulseStarted=0, wheelPulseDuration=0, wheelLastStop=0, wheelCommandFrame=0;
+uint32_t lastMeasuredTarget=0;
 int wheelLeftDuty=0, wheelRightDuty=0, pulseYawSign=0;
 
 float baseErrorDeg() { return bearingDeg-(baseHeadingDeg-bearingHeadingDeg); }
@@ -120,7 +122,9 @@ void transition(State next) {
   if(next==ALIGN_BASE) {
     mockAligned=false; alignedFrames=0; alignedSince=0; baseCheckedFrame=frameId;
     physicalAligned=false; physicalCenteredFrames=0; physicalCenteredSince=0;
-    physicalCheckedFrame=frameId; wheelWaitAfterPulse=true; wheelLastStop=millis();
+    // Keep any cooldown from an ACTUAL previous pulse, but don't add a new
+    // 300ms wait merely because a short detection entered ALIGN_BASE.
+    physicalCheckedFrame=frameId;
   }
   if(next==HOMING) {
     homed=false; homeTravel=0;
@@ -216,9 +220,18 @@ void acceptLine(char *line) {
     if(!haveVision || millis()-lastVision>=TRACK_FRESH_MS) {
       physicalAligned=false; physicalCenteredFrames=0;
     }
-    targetSequence=sequence; fire=detected; rangeKnown=detected;
+    targetSequence=sequence;
+    haveVision=true; lastVision=millis(); ++frameId;
+    if(!detected) {
+      bool remembered=fire && millis()-lastMeasuredTarget<TARGET_MEMORY_MS;
+      if(haveBearing && remembered) Serial.println("TARGET_MEMORY,WAITING_FOR_FRESH_BEARING,MOTORS_OFF");
+      haveBearing=false; physicalAligned=false; physicalCenteredFrames=0;
+      stopBase(); // never issue/continue a turn or aim from a remembered bearing
+      if(!remembered) { fire=rangeKnown=false; distanceM=confidence=0; }
+      return;
+    }
+    fire=rangeKnown=haveBearing=true; lastMeasuredTarget=millis();
     distanceM=d; confidence=c; bearingDeg=yaw;
-    haveVision=true; haveBearing=detected; lastVision=millis(); ++frameId;
     if(!fire || fabsf(yaw)>BASE_TOLERANCE_DEG) {
       physicalAligned=false; physicalCenteredFrames=0;
     }
@@ -373,7 +386,9 @@ void serviceStepper() {
     return;
   }
   if(home && homeTravel>=lroundf((homeReleasing?8.0f:100.0f)*STEPS_PER_DEGREE)) {
-    Serial.println("ERR,HOME_TRAVEL_OR_SWITCH"); transition(FAULT); return;
+    Serial.printf("ERR,HOME_TRAVEL_OR_SWITCH,%s,PULSES_%ld,RAW_%d,STABLE_%d\n",
+                  homeReleasing?"RELEASE":"SEEK",homeTravel,int(switchRaw),int(switchStable));
+    transition(FAULT); return;
   }
   if(!stepperEnabled) {
     digitalWrite(ENABLE_PIN,LOW); stepperEnabled=true;
@@ -541,7 +556,7 @@ void serviceStateMachine() {
       else if(targetVisible() && rangeKnown) transition(CHARACTERIZE);
       break;
     case ALIGN_BASE:
-      if(!targetVisible() || !haveBearing) transition(SEARCH);
+      if(!targetVisible()) transition(SEARCH);
       else if(elapsed(BASE_TIMEOUT_MS)) transition(FAULT);
       else if(baseAligned()) transition(CHARACTERIZE);
       break;

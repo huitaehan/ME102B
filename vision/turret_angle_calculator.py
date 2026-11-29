@@ -6,7 +6,10 @@ Run from the repository root:
 Review turret_angle_config.json before use: its current numbers are a provisional
 example, not measured rover calibration. Null entries mean unknown measurements,
 not zero offsets. Distances/heights are metres; speed is m/s; angles are degrees.
-The default result is the lower feasible elevation above horizontal. This module
+The default result is horizontal if it crosses the configured target height band,
+otherwise the lower trajectory above/below horizontal. If that
+trajectory is outside mechanical limits, reject it rather than silently choosing
+the high lob. This module
 does not send serial commands or move actuators. It reuses the reviewed projectile
 math core; importing this file does not import camera or inference libraries.
 
@@ -44,6 +47,7 @@ class TurretCalibration:
     jet_speed_m_s: float | None = None
     min_elevation_deg: float | None = None
     max_elevation_deg: float | None = None
+    target_height_tolerance_m: float = 0.01  # provisional +/-1cm at the target
 
     def checked_values(self):
         values = asdict(self)
@@ -59,6 +63,8 @@ class TurretCalibration:
             raise ValueError('Calculated pivot height is below ground')
         if values['pivot_to_nozzle_exit_m'] < 0 or values['jet_speed_m_s'] <= 0:
             raise ValueError('Nozzle length must be nonnegative and measured jet speed positive')
+        if values['target_height_tolerance_m'] < 0:
+            raise ValueError('Target height tolerance must be nonnegative')
         if not -90 < values['min_elevation_deg'] < values['max_elevation_deg'] < 90:
             raise ValueError('Elevation limits must increase and lie strictly between -90 and 90 degrees')
         return values
@@ -120,13 +126,34 @@ def calculate_aim(horizontal_distance_m, target_bearing_deg, calibration, *, arc
     pivot_range = math.hypot(forward, left)
     pivot_height = c['camera_height_m'] + c['camera_to_pivot_up_m']
     core = _projectile_core()
+    lower, upper = c['min_elevation_deg'], c['max_elevation_deg']
+    # Horizontal first only if the water actually crosses the target's height
+    # band. Merely reaching its horizontal distance can still overshoot vertically.
+    horizontal_miss = None
+    if pivot_range > c['pivot_to_nozzle_exit_m']:
+        horizontal_miss = core.miss(0, pivot_range, c['target_height_m'],
+                                    c['jet_speed_m_s'], c['pivot_to_nozzle_exit_m'],
+                                    0, 0, pivot_height)
     try:
-        angle = core.launch_angle(
-            pivot_range, c['target_height_m'], c['jet_speed_m_s'],
-            c['pivot_to_nozzle_exit_m'], 0, 0, pivot_height, prefer=arc,
-            beta_min=c['min_elevation_deg'], beta_max=c['max_elevation_deg'])
+        if (arc == 'low' and lower <= 0 <= upper and horizontal_miss is not None and
+                abs(horizontal_miss) <= c['target_height_tolerance_m']):
+            angle = 0.0
+        else:
+            angle = core.launch_angle(
+                pivot_range, c['target_height_m'], c['jet_speed_m_s'],
+                c['pivot_to_nozzle_exit_m'], 0, 0, pivot_height, prefer=arc,
+                beta_min=-89.999999, beta_max=89.999999)
     except core.OutOfRange as exc:
         raise TargetUnreachable(str(exc)) from exc
+    # Select the physical branch first, then apply the mechanical envelope.
+    # Searching only inside the envelope can silently substitute a high lob
+    # when the direct trajectory lies below the minimum elevation.
+    tolerance = 1e-6
+    if angle < lower-tolerance or angle > upper+tolerance:
+        raise TargetUnreachable(
+            f'{arc} trajectory requires {angle:.2f} degrees; '
+            f'turret limits are {lower:.2f} to {upper:.2f} degrees')
+    angle = min(upper, max(lower, angle))
     rad = math.radians(angle)
     flight_time = (pivot_range-c['pivot_to_nozzle_exit_m']*math.cos(rad)) / (
         c['jet_speed_m_s']*math.cos(rad))

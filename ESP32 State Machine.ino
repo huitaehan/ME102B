@@ -1,3 +1,5 @@
+// Historical reference sketch: extra axes/pin assignments do not match this rover.
+// Upload firmware/esp32/ActuatorBench for manual motor tests or FireTurret for integration.
 #include <Arduino.h>
 #include <math.h>
 

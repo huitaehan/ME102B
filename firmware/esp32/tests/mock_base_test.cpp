@@ -1,6 +1,7 @@
 // Run on a machine with g++:
 // g++ -std=c++11 -I firmware/esp32/tests firmware/esp32/tests/mock_base_test.cpp -o mock_base_test
 // ./mock_base_test
+#define TURRET_DEMO_MODE true
 #include "Arduino.h"
 #include <assert.h>
 #include <math.h>
@@ -9,8 +10,6 @@
 // Arduino IDE normally generates these forward declarations for the .ino.
 bool targetVisible();
 bool targetInRange();
-bool flameConfirmed();
-bool flameSensorReady();
 void aimAt(float);
 #include "../FireTurret/FireTurret.ino"
 
@@ -34,7 +33,7 @@ static void observe(uint32_t sequence, float error, bool detected=true) {
 
 static void tick() {
   ++mockMillis;
-  serviceFlameSensor(); serviceStateMachine(); serviceMockBase(); serviceStepper();
+  serviceStateMachine(); serviceMockBase(); serviceStepper();
 }
 
 static void reachAim(float targetBearing) {
@@ -44,26 +43,27 @@ static void reachAim(float targetBearing) {
   while(millis()<deadline && !aimPending) {
     if(millis()%100==0) observe(++sequence,targetBearing-baseHeadingDeg);
     tick();
-    if(mockLeftSpeed!=0) {
+    if(mockLeftSpeed!=0 || mockRightSpeed!=0) {
       sawMotion=true;
-      assert(mockLeftSpeed*mockRightSpeed<0);
-      assert((mockLeftSpeed<0)==(targetBearing>0));
+      assert(mockLeftSpeed*mockRightSpeed==0);
+      assert(mockLeftSpeed>=0 && mockRightSpeed>=0);
+      assert((mockRightSpeed>0)==(targetBearing>0));
     }
   }
   assert(sawMotion && aimPending && state==CALCULATE_AIM && baseAligned());
   assert(fabsf(baseHeadingDeg-targetBearing)<=BASE_TOLERANCE_DEG);
   assert(mockLeftSpeed==0 && mockRightSpeed==0);
-  assert(fabsf(mockLeftM+mockRightM)<1e-5);
+  assert(targetBearing>0?mockLeftM==0:mockRightM==0);
   // Confirm the nominal 80mm wheel geometry matches the integrated heading.
-  float rightCounts=mockRightM*MOCK_COUNTS_PER_WHEEL_REV/(PI*MOCK_WHEEL_DIAMETER_M);
-  float expected=baseHeadingDeg*MOCK_TRACK_WIDTH_M*MOCK_COUNTS_PER_WHEEL_REV/
-                 (360*MOCK_WHEEL_DIAMETER_M);
-  assert(fabsf(rightCounts-expected)<0.01);
+  float movingCounts=(mockLeftM+mockRightM)*MOCK_COUNTS_PER_WHEEL_REV/(PI*MOCK_WHEEL_DIAMETER_M);
+  float expected=fabsf(baseHeadingDeg)*MOCK_TRACK_WIDTH_M*MOCK_COUNTS_PER_WHEEL_REV/
+                 (180*MOCK_WHEEL_DIAMETER_M);
+  assert(fabsf(movingCounts-expected)<0.01);
 }
 
 int main() {
   setup();
-  assert(!mockRun);  // The normal demo never silently bypasses real sensors.
+  assert(!mockRun);  // Mock homing still requires explicit MOCK_START.
   send("TARGET,1,1,0.8,0.95,20");
   assert(!haveVision && !mockRun);
   startRun();
@@ -137,7 +137,7 @@ int main() {
 
   startRun();
   reachAim(-20);
-  assert(baseHeadingDeg<0 && mockLeftM>0 && mockRightM<0);
+  assert(baseHeadingDeg<0 && mockLeftM>0 && mockRightM==0);
   send("STOP");
   assert(state==FAULT && mockLeftSpeed==0 && mockRightSpeed==0);
   send("MOCK_START");
@@ -156,6 +156,21 @@ int main() {
     tick();
   }
   assert(state==FAULT);
+  // Camera-only characterization also advances without explicit mock IR support.
+  mockRun=false; state=CHARACTERIZE;
+  send("FIRE,1,0.8,0.95");
+  tick(); assert(state==CALCULATE_AIM);
+
+  // Extinguished confirmation needs fresh no-fire frames spanning CLEAR_MS,
+  // after settling, with no analog sensor ever sampled.
+  transition(FIRE_CHECK);
+  uint32_t checkStarted=millis();
+  while(state==FIRE_CHECK && millis()-checkStarted<SETTLE_MS+CLEAR_MS+500) {
+    if(millis()%100==0) send("FIRE,0,0,0");
+    tick();
+  }
+  assert(state==SEARCH && millis()-checkStarted>=SETTLE_MS+CLEAR_MS);
+  assert(analogReads==0);
   assert(outputWrites==0 && outputPinSetups==0);
   puts("PASS: mock base direction, geometry, alignment, aim handoff, stale input, timeouts, STOP, no outputs");
 }

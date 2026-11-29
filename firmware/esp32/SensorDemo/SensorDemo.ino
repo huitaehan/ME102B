@@ -1,3 +1,5 @@
+// Historical flame-sensor demo only. Current rover removed the flame sensor;
+// upload FireTurret for its camera-only state machine or ActuatorBench for motors.
 #include <Arduino.h>
 #include <math.h>
 #include <stdio.h>

@@ -5,8 +5,9 @@ controller, not SensorDemo. No wheel driver or encoder connection is needed.
 The mock assigns no wheel GPIO, and DEMO_MODE prevents stepper/pump output writes.
 Keep actuator drivers disconnected. No physical drive implementation is included.
 
-Explicit `MOCK_START` enables simulated homing and IR confirmation. Without this
-command, the existing demo still uses its real switches and flame sensor. The
+Explicit `MOCK_START` enables simulated homing. Without this
+command, the existing demo still uses its real switches. Fire confirmation is
+camera-only; analog flame sensors have been removed. The
 mock does not verify real sensors, mechanics, motor wiring, or successful shooting.
 `MOCK_START` is rejected outside DEMO_MODE and after leaving Wait for start.
 Reset ESP32 before a fresh mock session; STOP latches Fault as usual.
@@ -73,18 +74,21 @@ is a separate diagnostic and does not send TARGET messages.
 
 The wheel's nominal diameter is 80 mm. **200 mm track width and 360 counts per
 wheel revolution are simulation placeholders, not measured JGA25-370 values.**
-For an in-place left turn, left-wheel travel is negative and right-wheel travel
-positive. If wheel-centre spacing is `b` and turn is `theta` radians:
+For a left turn, only the right wheel is powered forward. The mock assumes an
+ideal arc about the idle left wheel. If wheel-centre spacing is `b` and the left
+turn is `theta` radians:
 
 ```
-right travel = b * theta / 2
-left travel  = -b * theta / 2
+right travel = b * theta
+left travel  = 0
 counts      = travel / (pi * 0.080) * counts_per_wheel_revolution
 ```
 
 The mock integrates a bounded angular rate at each loop. It never writes PWM.
 Example with placeholder 0.2 m track and 360 counts/rev: a 90-degree turn would
-require -0.1571/+0.1571 m wheel travel, or -225/+225 counts.
+require 0/+0.3142 m wheel travel, or 0/+450 counts. For a right turn, the left
+wheel moves forward instead. Real coasting and slip require camera correction;
+this mock does not simulate target translation or recalibrate real encoders.
 
 115200 baud, newline-delimited:
 

@@ -1,15 +1,16 @@
 # ME102B — Fire detection and water turret
 
 YOLO runs on a computer or Raspberry Pi. A USB serial bridge sends detections
-and estimated distances to an ESP32, which reads an analog flame sensor and controls nozzle elevation and the pump.
+and measured distances to an ESP32, which controls nozzle elevation and the pump.
+Fire confirmation now comes from Pi vision; the analog flame sensors have been removed.
 
 ## Repository layout
 
 The `esp32_state_machine` branch has been merged into `huitae`. Use
 `firmware/esp32/FireTurret/FireTurret.ino` as the integrated controller.
-The redundant root `ESP32 State Machine.ino` has been removed. It was an alternative
-controller with placeholder commands, not a service used by FireTurret.
-`SensorDemo.ino` remains an optional input/simulation test; upload only one sketch.
+The root `ESP32 State Machine.ino` is a historical alternative with a different
+pin map, not a service used by FireTurret. `SensorDemo.ino` is also historical;
+use ActuatorBench for current manual tests and upload only one sketch.
 
 `main.py` is now a Pi entry point for the vision bridge and projectile solver:
 
@@ -26,16 +27,16 @@ return `ERR,<command>,NOT_IMPLEMENTED` rather than falsely reporting completion.
 | Component | Merged status |
 |---|---|
 | Vision and projectile solver | Connected through `main.py` / vision bridge |
-| Elevation, switches, flame sensor, pump | Integrated FireTurret controller; hardware validation pending |
+| Elevation, switches, pump | Integrated FireTurret controller; hardware validation pending |
 | Homing helper, search planner, spray planner | Source retained; additional hardware command execution required |
 | Camera tilt and yaw | Reference definitions only; physical service not implemented |
-| Driving and encoders | Reference definitions only; calibrated driver and feedback service required |
+| Base turning | TB6612 visual alignment implemented; direction/PWM tuning and hardware validation pending |
+| Forward driving and encoders | Approach and encoder speed regulation remain unimplemented |
 
 Completing the remaining components requires the actual ESP32 board, motor-driver
 interfaces, pin wiring, encoder specifications, mechanical limits/gearing, and
 the yaw mechanism. The reference sketch's pin map must not be assumed compatible
-with the integrated controller: it assigns GPIO34 to a camera switch, while the
-integrated controller uses GPIO34 for the analog flame sensor.
+with the integrated controller. GPIO34 is now reserved for encoder feedback.
 
 ```text
 firmware/esp32/
@@ -61,20 +62,21 @@ assets/
 For a motor-free Pi/ESP32 base-turn and projectile integration test, see
 [Mock rover instructions](firmware/esp32/MOCK_ROVER.md). Upload FireTurret in
 DEMO_MODE and run `python vision/mock_rover_demo.py --port /dev/ttyUSB0`.
-This explicitly simulates homing, IR, wheel encoders, elevation and pumping;
+This explicitly simulates homing, wheel encoders, elevation and pumping;
 the projectile angle is calculated by the actual Pi solver. Wheel diameter is
 80 mm; mock track width and encoder resolution are illustrative placeholders.
 Physical YAW/DRIVE execution remains unimplemented.
 
-For the current three-input test, open `firmware/esp32/SensorDemo/SensorDemo.ino`.
+The historical three-input test is `firmware/esp32/SensorDemo/SensorDemo.ino`.
 It assigns only the start switch (GPIO21), home switch (GPIO33), and analog flame
 sensor (GPIO34), with no actuator GPIOs. Its aiming/pumping actions are simulations.
 
 
 The sketch defaults to `DEMO_MODE=true`: physical motor and pump outputs are disabled,
-while real buttons and the calibrated analog flame sensor still operate. See the
-[demo instructions](firmware/esp32/DEMO.md) for Serial Monitor commands and a recording
-sequence. Set `DEMO_MODE=false` and finish calibration for actual actuation.
+while real buttons still operate. FireTurret uses camera confirmation only.
+Set `DEMO_MODE=false` and finish calibration for actual actuation.
+For independent physical wheel, pump and stepper tests, use the separate
+`ActuatorBench` sketch; see [actuator bench setup](firmware/esp32/README.md#run-the-manual-actuator-bench).
 
 ## ESP32 firmware
 
@@ -83,11 +85,10 @@ Install the Espressif ESP32 board package and select your board and serial port.
 Read the [hardware and calibration instructions](firmware/esp32/README.md) before
 uploading. Pin assignments are examples; automatic shooting remains disabled
 until mechanical limits and measured water-jet calibration are configured.
-An analog infrared flame sensor on GPIO34 must support the camera detection
-before aiming/shooting. Calibrate its thresholds and set FLAME_CALIBRATED=true;
-example defaults do not authorize operation. Read the flame-sensor setup section
-in the wiring guide. This sensor does not measure temperature.
-Drive and horizontal scanning are not implemented.
+No analog flame sensor is required. Fresh camera fire, valid distance, and the
+existing alignment, homing and trajectory checks govern aiming/shooting.
+Forward approach and automatic search scanning are not implemented. Opt-in
+visual base alignment is available through `--align-base` below.
 
 Start operation by pressing the separate button on GPIO21. During homing, the
 NEMA17 moves the turret toward 90 degrees above the ground until the limit switch
@@ -221,6 +222,119 @@ decoding also needs verification against the actual camera/model.
 
 ### Pi trajectory solver integration
 
+The separate [turret angle calculator](vision/turret_angle_calculator.py) accepts
+horizontal camera range and target bearing, then applies explicit camera-to-pivot
+offsets and rotating nozzle length. Its editable settings are in
+[turret_angle_config.json](vision/turret_angle_config.json). Unknown measurements
+are `null` and prevent calculation; zero is accepted only when explicitly entered.
+All lengths/heights are metres, speed is m/s and angles are degrees.
+
+Current provisional example (not measured calibration): target 0.30 m above
+ground; nozzle 0.10 m behind and 0.20 m above the camera. The temporary model
+puts the elevation pivot at the nozzle exit (`pivot_to_nozzle_exit_m=0`), so these
+are also the configured camera-to-pivot offsets. Additional example assumptions
+are camera height 0.20 m, zero sideways offset, jet speed 5 m/s and limits 5-85
+degrees. Thus the modeled nozzle height is 0.40 m above ground. Replace the pivot
+offset/length together once actual rotation geometry is known; a real nonzero
+nozzle length makes its camera-relative exit position change with elevation.
+
+- `target_height_m`: desired water impact point above ground, currently a constant.
+- `camera_height_m`: camera origin above the same ground datum.
+- `camera_to_pivot_forward_m`, `camera_to_pivot_left_m`,
+  `camera_to_pivot_up_m`: pivot position relative to camera; signed in chassis
+  forward/left/up axes. Measure from the AI Camera optical origin in dual mode.
+- `pivot_to_nozzle_exit_m`: nozzle length from pivot along the jet direction.
+  The camera-to-exit offset changes with elevation; do not enter it as the pivot offset.
+- `jet_speed_m_s`: measured water exit speed with the actual pump/nozzle/supply.
+- `min_elevation_deg`, `max_elevation_deg`: usable mechanical elevation limits.
+
+Once all settings have been measured and filled in, run on Pi:
+
+```sh
+.venv/bin/python vision/turret_angle_calculator.py --distance-m 1.0 --bearing-deg 0
+```
+
+This example describes a target one metre horizontally from the camera, centered
+on chassis forward. It is an input example, not a calibration. The JSON result
+contains `elevation_deg`, `base_yaw_error_deg` (positive left), pivot range/height
+and flight time. Recalculate from fresh camera measurements after physically
+aligning the base; the result is not permission to shoot or proof of alignment.
+The module reuses the reviewed projectile math core without camera/serial imports.
+It can run standalone or supply the bridge's angle replies with
+`--turret-config vision/turret_angle_config.json`. This replaces the legacy
+trajectory CLI geometry for that run and requires firmware advertising
+`SAFE_AIM_V1` (pump interlocked off, or motor-free demo firmware). The bridge uses
+fresh target bearing and range, intersects firmware/config angle limits and
+rejects a reply if the target needs a base turn beyond the alignment deadband.
+
+For the connected AI Camera + D435i on Pi:
+
+```sh
+.venv/bin/python main.py --port /dev/ttyACM0 --dual-depth --imx500-model models/imx500/packaged/network.rpk --dual-calibration dual_camera_calibration.json --imx500-box-order xyxy --imx500-box-units pixels --turret-config vision/turret_angle_config.json --preview-port 8080
+```
+
+Upload current FireTurret first. Its default `AIM_ONLY=true` blocks pump output
+even in physical mode, uses the Pi angle calculation, and holds at state 11 after
+the commanded steps finish. `DEMO_MODE` remains true by default. For a physical
+elevation test only, verify switch direction, limits/current, motor steps/gearing
+and DRV8825 microstepping first, then set `TURRET_DEMO_MODE` to false at the top
+of the sketch, leaving `AIM_ONLY=true`. If retaining the full-step bench MODE
+wiring, retain `DRIVER_MICROSTEPS=1`, now the default shared with StepperHomeTest.
+Confirm approximately 30 degrees of movement in that standalone test first.
+With `--align-base`, the Pi automatically sends START after camera setup and the
+tracking handshake; firmware must advertise PHYSICAL_START_V1 and acknowledge
+STARTED,HOMING. No button is required. Use `--wait-for-start` with `--align-base`
+to retain manual START14/SCL20 operation. The physical limit remains SDA/GPIO22.
+No serial angle bypasses home. The driver releases between moves: the owner
+reports the turret stays put without current. Do not move it manually after homing;
+position remains an open-loop estimate and external movement requires re-homing.
+Without `--align-base`, centre the target manually. Opt-in visual alignment is
+described below; it is implemented but still needs hardware direction/PWM testing.
+The example 7.3209-degree elevation corresponds to 735 microsteps from 90-degree
+home for a 200-step motor at 1/16 mode, or 46 full steps at full-step mode, both
+assuming 1:1 gearing. These counts are commands, not measured position feedback.
+Stop the bridge with Ctrl+C to send STOP; reset ESP32 before a new session.
+
+To align the two-wheel/rear-caster base automatically, add `--align-base` to that
+command. Upload the current FireTurret first, verify each wheel's chassis-forward
+polarity and set `LEFT_FORWARD_SIGN`/`RIGHT_FORWARD_SIGN` in both RoverPins.h
+copies to +1 or -1 accordingly. Test with the wheels raised before floor tests;
+confirm motor voltage/current compatibility before applying motor power.
+`TURRET_DEMO_MODE=true` still suppresses every actuator output. Set it false only
+after the independent actuator checks; retain `AIM_ONLY=true` to keep the pump off.
+
+The Pi requires `BASE_ALIGN_V1`, sends `TRACK_START` once (does not itself home),
+then starts homing through the separate acknowledged START command by default,
+then sends atomic `TRACK,sequence,detected,camera_range_m,confidence,base_yaw_error_deg`
+observations. The yaw error includes the configured camera-to-pivot mounting
+offsets, positive left; with zero lateral offset this centres the target on the
+camera/nozzle heading. No-fire TRACK and RANGE_UNKNOWN retain distinct meanings.
+Older/invalid sequence numbers do not refresh the control lease.
+
+In Align base, ESP32 powers only the right wheel forward for a left turn, or only
+the left wheel forward for a right turn. The unused wheel coasts, so actual motion
+is an arc and is corrected using fresh camera observations. The shared forward
+mapping requests equal logical PWM on both wheels; automatic forward approach
+remains disabled, and equal PWM does not guarantee straight travel.
+Starting settings are 45-65/255 PWM, 30-80 ms pulses, at least 300 ms coast
+between pulses, and a fresh observation received after that pause before another
+pulse. One image cannot cause repeated pulses. Speed is NOT regulated in RPM;
+motor gearing, load and battery determine actual speed, so tune on the real rover.
+Fresh tracking expires at 500 ms. Loss of fire/depth, STOP, faults or leaving Align
+base stop wheel commands; pulses also expire locally without any Pi response.
+Short-brake PWM is used on the driven channel; the unused channel coasts. Both
+channels enter standby/coast between pulses, per the
+[TB6612 truth table](https://toshiba.semicon-storage.com/info/datasheet_en_20141001.pdf?did=10660).
+Coasting does not guarantee instantaneous mechanical stopping.
+
+At least three distinct centred observations spanning 600 ms within +/-3 degrees
+are required before aiming. Moving off-centre while aiming/holding restarts
+alignment. The current protocol fixes this deadband at 3 degrees. No encoder
+signals are read yet: camera observations close the bearing loop. Forward DRIVE
+remains stopped; no obstacle detection, collision avoidance or thermal standoff
+controller is implemented. Validate a fixed water-hit distance before adding
+approach; camera range alone does not show that the path to a fire is clear.
+
 In physical mode, `FireTurret.ino` now requests an elevation from the Pi in
 Calculate & aim. The bridge calls `Calcs and Shooting/Projectile Motion Calculation.py`;
 the ESP32 retains the state machine, sensor checks, motor control, and pump timing.
@@ -239,6 +353,43 @@ offset from that distance reference. Pivot elevation is `--base-height-m` plus
 `--turret-y-m`; `--target-height-m` uses the same vertical datum.
 `--nozzle-length-m` is the pivot-to-exit length, and `--jet-speed-m-s` is measured
 exit speed. The ideal projectile model still requires experimental verification.
+
+For a candidate elevation `theta`, the solver computes the rotating nozzle exit
+as `(x_t + L*cos(theta), y_0 + y_t + L*sin(theta))`, the flight time as
+`t = (x_f - x_t - L*cos(theta)) / (u*cos(theta))`, and the hit height as
+`y_0 + y_t + L*sin(theta) + u*sin(theta)*t - 0.5*9.81*t*t`.
+It finds the lowest angle inside the requested limits whose hit height equals
+`y_f`. This assumes the pivot-to-exit vector and jet direction are collinear.
+The root finder splits at the maximum reachable height, then bisects on each
+side; it does not rely on a 0.1-degree grid. It includes tangent/endpoint roots
+and intentionally rejects targets within the full nozzle-length envelope.
+
+Depth mode supplies horizontal distance, but the bridge still takes target
+height from `--target-height-m`; it does not infer aim-point height from depth.
+Specify the height of the intended burning surface, not necessarily the flame
+tip. Heights must use one datum (for example, the floor). Cross-camera checkerboard
+calibration does not determine camera-to-turret offsets, ground pitch, jet speed
+or target height. Measure those separately. The one-dimensional pivot horizontal
+offset assumes base alignment and negligible/unmodeled lateral camera offset.
+
+ESP32 interprets the answer as elevation above horizontal, with a 90-degree home
+reference: `target_steps = round((90-angle)*STEPS_PER_DEGREE)`. Set
+`MOTOR_FULL_STEPS_PER_REV`, `DRIVER_MICROSTEPS` and `TURRET_GEAR_RATIO` to match
+the motor/driver/gearing. FireTurret now defaults to 200 steps/revolution,
+full-step operation and 1:1 gearing, matching the standalone homing test.
+Keep DEMO_MODE=true and CALIBRATED=false until these measurements and controlled
+water-hit tests are complete. Air drag, jet breakup and pump-pressure variation
+are not modeled by this gravity-only calculation.
+The new turret calculator selects the requested low/high trajectory before
+applying mechanical limits. An unavailable low trajectory is rejected rather
+than silently replaced by a high lob. For normal low-arc aiming it first tries
+0 degrees, but only accepts it when predicted water height at the target falls
+within target_height_tolerance_m (provisionally +/-1cm). Otherwise it solves
+the low trajectory. Configured limits are now 0..85 degrees. With the provisional configuration, a
+38.13cm camera range needs about -6.40 degrees on the low branch, outside the
+configured limits; the former 84.66-degree fallback is rejected. A horizontal
+shot there passes approximately 5.5cm above the configured target, so raising
+elevation cannot supply the direct hit. Actual geometry/speed still need measurement.
 
 Protocol at 115200 baud, newline terminated:
 

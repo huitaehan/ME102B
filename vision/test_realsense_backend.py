@@ -1,4 +1,7 @@
 import math
+import json
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -93,7 +96,7 @@ class DepthTests(unittest.TestCase):
 
 
 class BridgeDepthTests(unittest.TestCase):
-    def run_bridge(self, depth):
+    def run_bridge(self, depth, config_path=None, align_base=False):
         sent = []
         stopped = []
         frames = depth if isinstance(depth, list) else [depth]
@@ -122,7 +125,14 @@ class BridgeDepthTests(unittest.TestCase):
             def write(self, message):
                 sent.append(message)
                 if message == b'CAPS\n':
-                    self.pending.append(b'CAPS,FIRE,RANGE_WAIT_V1\n')
+                    self.pending.append(b'CAPS,FIRE,RANGE_WAIT_V1,SAFE_AIM_V1,BASE_ALIGN_V1,PHYSICAL_START_V1\n')
+                if message == b'TRACK_START\n':
+                    self.pending.append(b'TRACK_READY,BASE_ALIGN_V1\n')
+                if message == b'START\n':
+                    self.pending.append(b'STARTED,HOMING\n')
+                if config_path is not None and (message.startswith(b'FIRE,1,') or
+                                                message.startswith(b'TRACK,1,1,')):
+                    self.pending.append(b'AIM_REQUEST,51,1,5,85\n')
                 if message == b'RANGE_UNKNOWN\n':
                     # A request queued before range became invalid must not be solved.
                     self.pending.append(b'AIM_REQUEST,33,0.8,5,85\n')
@@ -142,10 +152,15 @@ class BridgeDepthTests(unittest.TestCase):
             'serial': SimpleNamespace(Serial=lambda *a, **k: Link()),
             'ultralytics': SimpleNamespace(YOLO=lambda path: fake_model),
         }
+        argv = ['main.py', '--realsense', '--port', 'MOCK']
+        if config_path is not None:
+            argv += ['--turret-config', str(config_path)]
+        if align_base:
+            argv += ['--align-base']
         with (patch.dict(sys.modules, modules),
               patch.object(realsense_backend, 'RealSenseCamera', Camera),
               patch.object(fire_serial_bridge.time, 'sleep'),
-              patch.object(sys, 'argv', ['main.py', '--realsense', '--port', 'MOCK'])):
+              patch.object(sys, 'argv', argv)):
             try:
                 fire_serial_bridge.main()
             finally:
@@ -166,6 +181,36 @@ class BridgeDepthTests(unittest.TestCase):
         self.run_bridge([valid, np.zeros((480, 640)), valid])
         self.assertEqual(self.sent, [b'CAPS\n', b'FIRE,1,1.0000,0.9000\n',
                                     b'RANGE_UNKNOWN\n', b'FIRE,1,1.0000,0.9000\n', b'STOP\n'])
+
+    def test_camera_observation_to_new_calculator_to_serial_angle_reply(self):
+        config = dict(target_height_m=.3, camera_height_m=.2,
+                      camera_to_pivot_forward_m=-.1, camera_to_pivot_left_m=0,
+                      camera_to_pivot_up_m=.2, pivot_to_nozzle_exit_m=0,
+                      jet_speed_m_s=5, min_elevation_deg=5, max_elevation_deg=85)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            path.write_text(json.dumps(config), encoding='utf-8')
+            self.run_bridge(np.ones((480, 640)), path)
+        self.assertIn(b'AIM_RESULT,51,7.3209\n', self.sent)
+        self.assertEqual(self.sent[-1], b'STOP\n')
+
+    def test_real_alignment_sends_track_observations_and_preserves_unknown_depth(self):
+        config = dict(target_height_m=.3, camera_height_m=.2,
+                      camera_to_pivot_forward_m=-.1, camera_to_pivot_left_m=0,
+                      camera_to_pivot_up_m=.2, pivot_to_nozzle_exit_m=0,
+                      jet_speed_m_s=5, min_elevation_deg=5, max_elevation_deg=85)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            path.write_text(json.dumps(config), encoding='utf-8')
+            self.run_bridge([np.ones((480,640)), np.zeros((480,640))], path, align_base=True)
+        self.assertIn(b'TRACK_START\n', self.sent)
+        self.assertEqual(self.sent.count(b'START\n'), 1)
+        self.assertLess(self.sent.index(b'TRACK_START\n'), self.sent.index(b'START\n'))
+        self.assertTrue(any(line.startswith(b'TRACK,1,1,') for line in self.sent))
+        self.assertIn(b'AIM_RESULT,51,7.3209\n', self.sent)
+        self.assertIn(b'RANGE_UNKNOWN\n', self.sent)
+        self.assertFalse(any(line.startswith(b'FIRE,') for line in self.sent))
+        self.assertFalse(any(line.startswith(b'AIM_RESULT,33,') for line in self.sent))
 
 
 if __name__ == '__main__':

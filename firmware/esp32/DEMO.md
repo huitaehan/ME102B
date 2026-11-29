@@ -1,4 +1,10 @@
-# Input-only demo (use this for the current sensor test)
+# Historical sensor demo
+
+These instructions describe the retired flame-sensor setup. The current rover
+has no flame sensors. Use FireTurret with [MOCK_ROVER.md](MOCK_ROVER.md) for
+integration tests, or [ActuatorBench](README.md#run-the-manual-actuator-bench) for physical actuator tests.
+
+## Original input-only demo
 
 Open `SensorDemo/SensorDemo.ino`, not `FireTurret/FireTurret.ino`.
 This separate sketch assigns only START_PIN=21, HOME_PIN=33, FLAME_PIN=34.

@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="279.4mm" height="215.9mm" viewBox="0 0 279.4 215.9">
+  <title>Camera calibration checkerboard: 9 by 6 inner corners, 25 mm squares</title>
+  <desc>US Letter landscape. Print at actual size with no fit-to-page scaling. Board has 10 columns and 7 rows of squares. Measure printed square size before calibration.</desc>
+  <defs>
+    <pattern id="checker" width="50" height="50" patternUnits="userSpaceOnUse">
+      <rect x="0" y="0" width="25" height="25" fill="black"/>
+      <rect x="25" y="25" width="25" height="25" fill="black"/>
+    </pattern>
+  </defs>
+  <rect width="279.4" height="215.9" fill="white"/>
+  <g fill="black" font-family="Arial, sans-serif" text-anchor="middle">
+    <text x="139.7" y="7" font-size="3.8">CAMERA CALIBRATION: 9 x 6 INNER CORNERS</text>
+    <text x="139.7" y="12" font-size="3">10 x 7 squares; nominal square size 25 mm. Landscape, actual size / 100%.</text>
+  </g>
+  <g transform="translate(14.7,20.45)">
+    <rect x="0" y="0" width="250" height="175" fill="url(#checker)"/>
+  </g>
+  <g stroke="black" stroke-width="0.3">
+    <path d="M 14.7,203 L 64.7,203 M 14.7,201 L 14.7,205 M 64.7,201 L 64.7,205"/>
+  </g>
+  <g fill="black" font-family="Arial, sans-serif">
+    <text x="14.7" y="209" font-size="2.8">Verification line: 50 mm. Measure before use.</text>
+    <text x="139.7" y="204" font-size="2.8">Keep flat, retain white border, and show the whole board.</text>
+    <text x="139.7" y="209" font-size="2.8">Enter the measured square size as --square-mm.</text>
+  </g>
+</svg>
