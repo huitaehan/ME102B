@@ -83,6 +83,8 @@ bool trackingSession=false, physicalAligned=false, wheelPulseActive=false, wheel
 uint32_t physicalCenteredSince=0, physicalCenteredFrames=0, physicalCheckedFrame=0;
 uint32_t wheelPulseStarted=0, wheelPulseDuration=0, wheelLastStop=0, wheelCommandFrame=0;
 uint32_t lastMeasuredTarget=0;
+uint32_t lastBaseWaitAt=0;
+const char *lastBaseWaitReason="";
 int wheelLeftDuty=0, wheelRightDuty=0, pulseYawSign=0;
 
 float baseErrorDeg() { return bearingDeg-(baseHeadingDeg-bearingHeadingDeg); }
@@ -325,6 +327,7 @@ void checkSerial() {
     if(ch=='\n') {
       if(!dropping) { input[inputLength]=0; acceptLine(input); }
       inputLength=0; dropping=false;
+      return; // run the controller between observations, not after draining a burst
     } else if(!dropping) {
       if(inputLength<sizeof(input)-1) input[inputLength++]=ch;
       else dropping=true;
@@ -430,15 +433,30 @@ bool calculateAngle(float range,float &degrees) {
 void serviceDrive() {   }
 
 // SERVICE: visual-servo single-wheel turns. No forward approach or odometry.
+void reportBaseWait(const char *reason) {
+  if(state!=ALIGN_BASE) return;
+  if(strcmp(reason,lastBaseWaitReason) || millis()-lastBaseWaitAt>=1000) {
+    lastBaseWaitReason=reason; lastBaseWaitAt=millis();
+    Serial.printf("BASE_WAIT,%s,FIRE_%d,RANGE_%d,BEARING_%d,AGE_%lu_MS\n",
+                  reason,int(fire),int(rangeKnown),int(haveBearing),
+                  (unsigned long)(millis()-lastVision));
+  }
+}
+
 void servicePhysicalBase() {
   if(!trackingSession || mockRun) return;
   uint32_t now=millis();
   bool fresh=targetVisible() && rangeKnown && haveBearing && now-lastVision<TRACK_FRESH_MS;
-  if(!fresh) { physicalAligned=false; physicalCenteredFrames=0; stopBase(); return; }
+  if(!fresh) {
+    reportBaseWait(!targetVisible()?"NO_VISIBLE_TARGET":!rangeKnown?"NO_VALID_RANGE":
+                  !haveBearing?"NO_FRESH_BEARING":"STALE_OBSERVATION");
+    physicalAligned=false; physicalCenteredFrames=0; stopBase(); return;
+  }
   if(state!=ALIGN_BASE) { stopBase(); return; }
   float error=bearingDeg;
   if(wheelPulseActive && now-wheelPulseStarted>=wheelPulseDuration) stopBase();
   if(fabsf(error)<=BASE_TOLERANCE_DEG) {
+    reportBaseWait("ALREADY_CENTRED");
     stopBase();
     if(frameId!=physicalCheckedFrame) {
       if(physicalCenteredFrames==0) physicalCenteredSince=now;
@@ -449,11 +467,14 @@ void servicePhysicalBase() {
     physicalCheckedFrame=frameId; return;
   }
   physicalAligned=false; physicalCenteredFrames=0; physicalCheckedFrame=frameId;
-  if(wheelPulseActive || frameId==wheelCommandFrame) return;
+  if(wheelPulseActive) return;
+  if(frameId==wheelCommandFrame) { reportBaseWait("NEED_NEW_OBSERVATION"); return; }
   // One bounded pulse per new observation, then wait for an observation received
   // after the coast/settle interval. Never repeatedly pulse from one stale image.
   if(wheelWaitAfterPulse && (now-wheelLastStop<TURN_PAUSE_MS ||
-      int32_t(lastVision-wheelLastStop)<int32_t(TURN_PAUSE_MS))) return;
+      int32_t(lastVision-wheelLastStop)<int32_t(TURN_PAUSE_MS))) {
+    reportBaseWait("SETTLING_AFTER_PULSE"); return;
+  }
   int duty=int(fminf(TURN_MAX_PWM,TURN_MIN_PWM+0.7f*fabsf(error)));
   pulseYawSign=error>0?1:-1;
   BaseDemand demand=baseDemand(error>0?BaseMotion::Left:BaseMotion::Right,duty);
@@ -474,6 +495,7 @@ void servicePhysicalBase() {
   }
   Serial.printf("BASE_TURN,%.3f,%d,%d,%lu_MS\n",error,wheelLeftDuty,wheelRightDuty,
                 (unsigned long)wheelPulseDuration);
+  lastBaseWaitReason="";
 }
 
 // SERVICE FUNCTION: Differential-base simulation; never writes wheel GPIOs.
