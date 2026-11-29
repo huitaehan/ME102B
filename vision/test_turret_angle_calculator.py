@@ -74,6 +74,18 @@ class TurretAngleCalculatorTests(unittest.TestCase):
         with self.assertRaises(TargetUnreachable):
             calculate_aim(.8, 0, replace(self.c, target_height_m=horizontal_height-.03))
 
+    def test_negative_thirty_boundary_and_below_are_distinct(self):
+        c=replace(self.c, min_elevation_deg=-30, max_elevation_deg=85)
+        for angle in (-30, -31):
+            theta=math.radians(angle)
+            height=.2+.2*math.tan(theta)-9.81*.2**2/(50*math.cos(theta)**2)
+            target=replace(c, target_height_m=height)
+            if angle==-30:
+                self.assertAlmostEqual(calculate_aim(.2,0,target).elevation_deg,-30,delta=1e-6)
+            else:
+                with self.assertRaises(TargetUnreachable):
+                    calculate_aim(.2,0,target)
+
     def test_missing_measurements_are_not_silently_zero(self):
         for field in ('target_height_m', 'camera_to_pivot_forward_m', 'camera_to_pivot_left_m',
                       'camera_to_pivot_up_m', 'jet_speed_m_s'):

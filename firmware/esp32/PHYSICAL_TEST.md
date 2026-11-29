@@ -112,9 +112,12 @@ wheel movement even if later camera readings are valid. Reset and resolve the
 reported RELEASE/SEEK switch/travel fault before another run; do not bypass it.
 
 Normal aim tries horizontal first within a provisional +/-1cm target-height
-tolerance, then solves the low trajectory inside 0..85 degrees. It rejects a
-required downward angle rather than substituting a high lob. Only enable those
-limits on a turret that can physically travel to horizontal without collision.
+tolerance, then solves the low trajectory inside -30..85 degrees. Downward aim
+is supported; angles below -30 degrees are rejected rather than replaced by a
+high lob. The owner confirms -30-degree travel. Homing seek covers the complete
+120-degree span from -30 to the upward +90-degree reference, plus margin.
+Full-step targets are clamped inside the mechanical limits after rounding so
+the -30-degree boundary cannot accidentally command -30.6 degrees.
 
 Optional preview from a separate laptop PowerShell window (use the working Pi IP
 if robot1.local does not resolve):

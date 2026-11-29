@@ -32,7 +32,7 @@ def solve_request(line, args, guidance=None):
         distance, minimum, maximum = map(float, fields[2:])
         if not all(math.isfinite(v) for v in (distance, minimum, maximum)):
             raise ValueError('Nonfinite request')
-        if distance <= 0 or not 0 <= minimum < maximum < 90:
+        if distance <= 0 or not -90 < minimum < maximum < 90:
             raise ValueError('Invalid geometry')
         calibration = getattr(args, 'turret_calibration', None)
         if calibration is not None:

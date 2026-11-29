@@ -398,11 +398,12 @@ applying mechanical limits. An unavailable low trajectory is rejected rather
 than silently replaced by a high lob. For normal low-arc aiming it first tries
 0 degrees, but only accepts it when predicted water height at the target falls
 within target_height_tolerance_m (provisionally +/-1cm). Otherwise it solves
-the low trajectory. Configured limits are now 0..85 degrees. With the provisional configuration, a
-38.13cm camera range needs about -6.40 degrees on the low branch, outside the
-configured limits; the former 84.66-degree fallback is rejected. A horizontal
+the low trajectory. Configured limits are now -30..85 degrees in both real and
+practice modes, matching the owner's confirmed downward travel. With the provisional configuration, a
+38.13cm camera range needs about -6.40 degrees on the low branch, now allowed;
+the former 84.66-degree fallback is not used. A horizontal
 shot there passes approximately 5.5cm above the configured target, so raising
-elevation cannot supply the direct hit. Actual geometry/speed still need measurement.
+elevation cannot supply the direct hit; downward aim can. Actual geometry/speed still need measurement.
 
 Protocol at 115200 baud, newline terminated:
 

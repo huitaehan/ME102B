@@ -80,6 +80,31 @@ class ConfiguredAngleProtocolTests(unittest.TestCase):
         else:
             self.assertEqual(reply, 'AIM_ERROR,45\n')
 
+    def test_downward_angles_are_accepted_in_real_and_practice_modes(self):
+        from dataclasses import replace
+        self.args.turret_calibration=replace(self.args.turret_calibration, min_elevation_deg=-30)
+        for practice, bearing in ((False, 0), (True, 9.86)):
+            with self.subTest(practice=practice):
+                self.args.practice_aim=practice
+                g=SimpleNamespace(distance_m=.4646, yaw_error_deg=bearing)
+                reply=solve_request('AIM_REQUEST,46,0.4646,-30,85', self.args, g)
+                self.assertTrue(reply.startswith('AIM_RESULT,46,'))
+                angle=float(reply.strip().split(',')[2])
+                self.assertTrue(-30<=angle<0)
+                r=math.hypot(.4646*math.cos(math.radians(bearing))+.1,
+                             .4646*math.sin(math.radians(bearing)))
+                theta=math.radians(angle)
+                height=.4+r*math.tan(theta)-9.81*r*r/(50*math.cos(theta)**2)
+                self.assertAlmostEqual(height,.3,delta=1e-6)
+
+    def test_downward_solution_must_fit_both_limits(self):
+        from dataclasses import replace
+        self.args.turret_calibration=replace(self.args.turret_calibration, min_elevation_deg=-30)
+        g=SimpleNamespace(distance_m=.4646, yaw_error_deg=0)
+        self.assertEqual(solve_request('AIM_REQUEST,47,.4646,0,85',self.args,g),'AIM_ERROR,47\n')
+        self.args.turret_calibration=replace(self.args.turret_calibration, min_elevation_deg=0)
+        self.assertEqual(solve_request('AIM_REQUEST,47,.4646,-30,85',self.args,g),'AIM_ERROR,47\n')
+
 
 class ProjectilePhysicsTests(unittest.TestCase):
     """Independent closed-form and forward-kinematic checks, not solver.miss."""

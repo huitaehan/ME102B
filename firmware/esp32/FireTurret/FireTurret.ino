@@ -1,3 +1,4 @@
+
 #include <Arduino.h>
 #include <math.h>
 #include <stdio.h>
@@ -45,7 +46,8 @@ constexpr bool CALIBRATED=false;
 constexpr int MOTOR_FULL_STEPS_PER_REV=200, DRIVER_MICROSTEPS=1;
 constexpr float TURRET_GEAR_RATIO=1.0f;
 constexpr float STEPS_PER_DEGREE=MOTOR_FULL_STEPS_PER_REV*DRIVER_MICROSTEPS*TURRET_GEAR_RATIO/360.0f;
-constexpr float MIN_ANGLE=0, MAX_ANGLE=85;
+constexpr float MIN_ANGLE=-30, MAX_ANGLE=85;
+constexpr float HOME_SEEK_MAX_DEG=90-MIN_ANGLE+10; // cover full travel plus search margin
 constexpr float POST_HOME_ELEVATION_DEG=0; // forward, parallel to the ground
 static_assert(POST_HOME_ELEVATION_DEG>=MIN_ANGLE && POST_HOME_ELEVATION_DEG<=MAX_ANGLE,
               "Post-home elevation must be inside turret travel limits");
@@ -410,7 +412,7 @@ void serviceStepper() {
     digitalWrite(ENABLE_PIN,HIGH); stepperEnabled=false;
     return;
   }
-  if(home && homeTravel>=lroundf((homeReleasing?8.0f:100.0f)*STEPS_PER_DEGREE)) {
+  if(home && homeTravel>=lroundf((homeReleasing?8.0f:HOME_SEEK_MAX_DEG)*STEPS_PER_DEGREE)) {
     Serial.printf("ERR,HOME_TRAVEL_OR_SWITCH,%s,PULSES_%ld,RAW_%d,STABLE_%d\n",
                   homeReleasing?"RELEASE":"SEEK",homeTravel,int(switchRaw),int(switchStable));
     transition(FAULT); return;
@@ -436,8 +438,15 @@ void serviceStepper() {
 
 // SERVICE FUNCTION: Set the angle the nozzle should point to.
 void aimAt(float angle) {
-  target=lroundf((90.0f-angle)*STEPS_PER_DEGREE);
+  long requestedSteps=lroundf((90.0f-angle)*STEPS_PER_DEGREE);
+  long minimumSteps=long(ceilf((90.0f-MAX_ANGLE)*STEPS_PER_DEGREE));
+  long maximumSteps=long(floorf((90.0f-MIN_ANGLE)*STEPS_PER_DEGREE));
+  target=requestedSteps;
+  if(target<minimumSteps) target=minimumSteps;
+  if(target>maximumSteps) target=maximumSteps;
   Serial.printf("AIM_TARGET,%.4f,%ld_STEPS_FROM_90_DEG_HOME\n",angle,target);
+  if(target!=requestedSteps)
+    Serial.printf("AIM_LIMIT_QUANTIZED,%.4f_DEG_COMMAND\n",90.0f-target/STEPS_PER_DEGREE);
   if(DEMO_MODE) {
     demoMotionStarted=millis();
     Serial.printf("DEMO ACTION: simulate nozzle aiming to %.1f degrees for 1 second.\n",angle);

@@ -56,7 +56,9 @@ Place a stable target directly in front of the nozzle, initially around 1m from
 the camera. Off-centre detections no longer block elevation practice, but a nozzle
 with no horizontal correction cannot hit an off-axis target. The angle still uses
 the same provisional dimensions, height, speed, horizontal-first tolerance and
-mechanical limits. A close target requiring downward aim can still be rejected.
+mechanical limits (-30 to +85 degrees). Downward angles are allowed, including
+the earlier approximately -3.8-degree close target. A required angle below -30
+degrees is rejected. Home stays at +90 degrees and parking stays at 0 degrees.
 This is an elevation-motion test, not verification of water hitting a fire.
 
 Preview uses the same SSH tunnel as normal operation. In a second laptop shell:

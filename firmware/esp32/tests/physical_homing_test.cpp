@@ -58,7 +58,9 @@ int main() {
   homeTravel=lroundf(8*STEPS_PER_DEGREE); serviceStepper();
   assert(state==FAULT && !homed && digitalValues[ENABLE_PIN]==HIGH);
   mockLowPins[HOME_PIN]=false; transition(HOMING);
-  homeTravel=lroundf(100*STEPS_PER_DEGREE); serviceStepper(); assert(state==FAULT);
+  homeTravel=lroundf(120*STEPS_PER_DEGREE); serviceStepper();
+  assert(state==HOMING); // -30-degree position to the +90-degree home is in reach
+  homeTravel=lroundf(HOME_SEEK_MAX_DEG*STEPS_PER_DEGREE); serviceStepper(); assert(state==FAULT);
 
   // The separate SCL button requests a home only after a new debounced press.
   state=WAIT_START; startRaw=startStable=previousStart=false; releasedBeforeStart=true;
