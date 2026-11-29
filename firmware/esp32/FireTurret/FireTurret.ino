@@ -32,7 +32,7 @@ constexpr int STEP_PIN=RoverPins::STEP, DIR_PIN=RoverPins::DIR, ENABLE_PIN=Rover
 constexpr int START_PIN=RoverPins::START, HOME_PIN=RoverPins::HOME, PUMP_PIN=RoverPins::PUMP_STBY;
 // Pump TB6612 channel A is wired fixed-forward; STBY is the on/off control.
 // AIN1/PWMA=3.3V, AIN2=GND; unused channel B inputs/PWM=GND.
-constexpr bool ALLOW_SERIAL_START=false;
+constexpr bool ALLOW_SERIAL_START=true; // Pi starts homing after its camera/session handshake
 constexpr bool HOME_DIR_HIGH=RoverPins::HOME_DIR_HIGH, PUMP_ACTIVE_HIGH=true;
 
 constexpr bool CALIBRATED=false;
@@ -170,6 +170,7 @@ void acceptLine(char *line) {
     Serial.println("CAPS,FIRE,AIM_REQUEST,AIM_RESULT,AIM_ERROR,STOP,RANGE_WAIT_V1");
     if(AIM_ONLY || DEMO_MODE) Serial.println("CAPS,SAFE_AIM_V1");
     Serial.println("CAPS,BASE_ALIGN_V1,TRACK,TRACK_START");
+    if(ALLOW_SERIAL_START && !DEMO_MODE) Serial.println("CAPS,PHYSICAL_START_V1");
     if(DEMO_MODE) Serial.println("CAPS,MOCK_BASE_V1,TARGET,MOCK_START");
     return;
   }
@@ -255,7 +256,10 @@ void acceptLine(char *line) {
   }
   if(!strcmp(line,"STOP")) { transition(FAULT); return; }
   if(!strcmp(line,"START")) {
-    if(ALLOW_SERIAL_START && state==WAIT_START) transition(HOMING);
+    if(!ALLOW_SERIAL_START || DEMO_MODE) { Serial.println("ERR,START,DISABLED_OR_DEMO"); return; }
+    if(state!=WAIT_START || mockRun) { Serial.println("ERR,START,NOT_ALLOWED"); return; }
+    transition(HOMING);
+    Serial.println("STARTED,HOMING");
     return;
   }
   if(DEMO_MODE && (!strcmp(line,"SIM_NEAR") || !strcmp(line,"SIM_FAR") ||
@@ -652,7 +656,7 @@ void setup() {
     Serial.printf("PHYSICAL AIM TEST; START14/HOME20 LIMIT22 STEP27 DIR33 EN32; MICROSTEPS_%d\n",DRIVER_MICROSTEPS);
     Serial.println("Pump blocked by AIM_ONLY. Stepper releases between moves; do not move turret by hand after homing.");
   }
-  Serial.println("WAIT_START: open the start switch, then close it to start.");
+  Serial.println("WAIT_START: Pi --align-base starts homing after handshake; physical start button also supported.");
 }
 
 // SERVICE FUNCTION: Keep checking inputs and running the state machine and motor.

@@ -3,7 +3,10 @@ import unittest
 from unittest.mock import patch
 import fire_serial_bridge
 
-from fire_serial_bridge import mock_target_message, start_mock_session, depth_message
+from fire_serial_bridge import (mock_target_message, start_mock_session, depth_message,
+                                start_base_tracking, start_physical_session, tracking_message)
+from turret_angle_calculator import TurretCalibration
+import math
 from realsense_backend import DepthScene, DepthDetection
 
 
@@ -20,6 +23,46 @@ class FakeSerial:
 
 
 class MockProtocolTests(unittest.TestCase):
+    def test_physical_start_requires_capability_and_acknowledgement(self):
+        link = FakeSerial([b'CAPS,PHYSICAL_START_V1\n', b'STATE,1\n', b'STARTED,HOMING\n'])
+        start_physical_session(link, timeout=.1)
+        self.assertEqual(link.sent, [b'CAPS\n', b'START\n'])
+
+    def test_physical_start_refuses_older_or_mock_only_firmware(self):
+        link = FakeSerial([b'CAPS,MOCK_BASE_V1,BASE_ALIGN_V1\n'])
+        with self.assertRaisesRegex(RuntimeError, 'PHYSICAL_START_V1'):
+            start_physical_session(link, timeout=.001)
+        self.assertNotIn(b'START\n', link.sent)
+
+    def test_physical_start_rejection_or_lost_ack_is_not_retried(self):
+        for response in (b'ERR,START,NOT_ALLOWED\n', b''):
+            link = FakeSerial([b'CAPS,PHYSICAL_START_V1\n', response])
+            with self.assertRaisesRegex(RuntimeError, 'reset ESP32'):
+                start_physical_session(link, timeout=.001)
+            self.assertEqual(link.sent.count(b'START\n'), 1)
+
+    def test_real_tracking_handshake_does_not_start_or_home(self):
+        link = FakeSerial([b'CAPS,BASE_ALIGN_V1,RANGE_WAIT_V1\n', b'TRACK_READY,BASE_ALIGN_V1\n'])
+        start_base_tracking(link, timeout=.1)
+        self.assertEqual(link.sent, [b'CAPS\n', b'TRACK_START\n'])
+
+    def test_real_tracking_requires_matching_firmware_and_no_stateful_retries(self):
+        link = FakeSerial([b'CAPS,RANGE_WAIT_V1\n'])
+        with self.assertRaises(RuntimeError):
+            start_base_tracking(link, timeout=.001)
+        self.assertNotIn(b'TRACK_START\n', link.sent)
+        link = FakeSerial([b'CAPS,BASE_ALIGN_V1,RANGE_WAIT_V1\n', b'ERR,TRACK_START,NOT_ALLOWED\n'])
+        with self.assertRaisesRegex(RuntimeError, 'reset ESP32'):
+            start_base_tracking(link, timeout=.1)
+        self.assertEqual(link.sent.count(b'TRACK_START\n'), 1)
+
+    def test_real_tracking_range_and_mount_corrected_bearing_are_atomic(self):
+        c = TurretCalibration(.3, .2, -.1, .05, .2, 0, 5, 5, 85)
+        g = SimpleNamespace(distance_m=1, confidence=.95, yaw_error_deg=0)
+        expected = math.degrees(math.atan2(-.05,1.1))
+        self.assertEqual(tracking_message(5,g,c), f'TRACK,5,1,1.0000,0.9500,{expected:.3f}\n')
+        self.assertEqual(tracking_message(6,None,c), 'TRACK,6,0,0,0,0\n')
+
     def test_depth_mock_requires_wait_capability_before_start(self):
         link = FakeSerial([b'CAPS,MOCK_BASE_V1\n'])
         with self.assertRaisesRegex(RuntimeError, 'RANGE_WAIT_V1'):

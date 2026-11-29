@@ -141,7 +141,7 @@ def start_mock_session(link, timeout=10.0, require_range_wait=False):
 
 
 def start_base_tracking(link, timeout=10.0):
-    """Enable observation protocol, not motion/start; operator still homes first."""
+    """Enable observations; physical start is a separate acknowledged command."""
     require_capabilities(link, {'BASE_ALIGN_V1', 'RANGE_WAIT_V1'}, timeout)
     link.write(b'TRACK_START\n')
     deadline = time.monotonic()+timeout
@@ -153,6 +153,23 @@ def start_base_tracking(link, timeout=10.0):
         if line.startswith('ERR,TRACK_START'):
             raise RuntimeError(line+'; reset ESP32 before starting alignment')
     raise RuntimeError('No TRACK_START acknowledgement; reset ESP32 before retrying')
+
+
+def start_physical_session(link, timeout=10.0):
+    """Start homing once, only on firmware explicitly advertising physical start."""
+    require_capabilities(link, {'PHYSICAL_START_V1'}, timeout)
+    print('STARTING: homing now; keep clear of turret and wheels. Pump remains disabled in aim-only firmware.', flush=True)
+    link.write(b'START\n')
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        line = link.readline().decode('ascii', errors='replace').strip()
+        if line:
+            print(line, flush=True)
+        if line == 'STARTED,HOMING':
+            return
+        if line.startswith('ERR,START'):
+            raise RuntimeError(line + '; reset ESP32 before another run')
+    raise RuntimeError('No START acknowledgement; reset ESP32 before retrying')
 
 
 def depth_message(scene, sequence=None):
@@ -188,7 +205,9 @@ def main():
     parser.add_argument('--flame-height-cm', type=float, default=5.0)
     parser.add_argument('--focal-length-px', type=float,
                         help='Required except with --realsense, which uses SDK intrinsics')
-    parser.add_argument('--start', action='store_true', help='Bench test only: requires firmware ALLOW_SERIAL_START=true')
+    parser.add_argument('--start', action='store_true', help='Start physical homing; automatic with --align-base')
+    parser.add_argument('--wait-for-start', action='store_true',
+                        help='With --align-base, wait for a physical button instead of starting automatically')
     parser.add_argument('--turret-config', type=Path,
                         help='Use the new turret calculator JSON for angle replies; requires SAFE_AIM_V1 firmware')
     parser.add_argument('--jet-speed-m-s', type=float, help='Measured jet exit speed for physical aiming')
@@ -208,6 +227,8 @@ def main():
     parser.add_argument('--align-base', action='store_true',
                         help='Opt in to TB6612 single-wheel turn alignment using measured depth and fresh bearing')
     args = parser.parse_args()
+    if args.wait_for_start and (not args.align_base or args.start):
+        parser.error('--wait-for-start requires --align-base and cannot be combined with --start')
     args.turret_calibration = None
     if args.turret_config is not None:
         try:
@@ -342,8 +363,8 @@ def main():
             start_base_tracking(link)
         elif args.dual_depth or args.realsense:
             require_capabilities(link, {'RANGE_WAIT_V1'})
-        if args.start:
-            link.write(b'START\n')
+        if args.start or (args.align_base and not args.wait_for_start):
+            start_physical_session(link)
         sequence = 0
         track_sequence = 0
         range_ready = True
