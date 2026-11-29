@@ -27,7 +27,7 @@ static void stopped() {
 }
 static void startPulse(float yaw) {
   mockMillis+=TURN_PAUSE_MS; observe(yaw); servicePhysicalBase();
-  assert(wheelPulseActive && wheelPulseDuration>=30 && wheelPulseDuration<=80);
+  assert(wheelPulseActive && wheelPulseDuration>=TURN_MIN_PULSE_MS && wheelPulseDuration<=TURN_MAX_PULSE_MS);
 }
 int main() {
   BaseDemand forward=baseDemand(BaseMotion::Forward,50);
@@ -65,11 +65,21 @@ int main() {
   startPulse(20);
   mockMillis+=TRACK_FRESH_MS; servicePhysicalBase(); stopped(); // lost stream lease
 
-  // A missing observation preserves the target briefly but never supplies a
-  // new bearing, continued pulse, aligned count or aim permission.
-  observe(20); servicePhysicalBase();
+  // An isolated target can authorize one bounded pulse through a short dropout.
+  // Empty frames cannot refresh its age/ID, trigger repeats, or certify centring.
+  mockMillis+=TURN_PAUSE_MS;
+  observe(20);
   observe(0, false); serviceStateMachine(); servicePhysicalBase();
-  assert(fire && !haveBearing && !baseAligned() && state==ALIGN_BASE); stopped();
+  assert(fire && !haveBearing && !baseAligned() && state==ALIGN_BASE);
+  assert(wheelPulseActive && wheelRightDuty>0);
+  uint32_t usedMeasurement=wheelCommandFrame;
+  mockMillis+=wheelPulseDuration; servicePhysicalBase(); stopped();
+  mockMillis+=TURN_PAUSE_MS; observe(0, false); servicePhysicalBase(); stopped();
+  assert(wheelCommandFrame==usedMeasurement);
+
+  // Cached bearings older than the short authorization window cannot start a turn.
+  observe(20); mockMillis+=TURN_RETAIN_BEARING_MS;
+  observe(0, false); servicePhysicalBase(); stopped();
 
   // Centred frames must be distinct, fresh, stopped, and span the settling time.
   observe(0); servicePhysicalBase();

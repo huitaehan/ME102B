@@ -72,7 +72,11 @@ cd ~/ME102B
 
 The bridge automatically starts homing after camera setup and its serial handshake.
 Expect STATE,1 and STARTED,HOMING without pressing a button. The turret homes
-against GPIO22 and moves off the switch. Add --wait-for-start only if using a
+against GPIO22 (90 degrees upward), then lowers to forward horizontal (0 degrees).
+At full-step and 1:1 gearing this sends 50 steps over approximately 18 seconds.
+Allow that park move to finish before expecting target characterization or turns.
+Clear the whole nozzle sweep before starting; the stepper releases afterward.
+Add --wait-for-start only if using a
 physical START14 or SCL/HOME20 button. Show
 a fire target within the configured working range. A screen/printed fire can test
 detection and depth to that surface; it does not validate real-flame depth.
@@ -95,10 +99,13 @@ is not an instantaneous mechanical stop. The trajectory configuration still uses
 example dimensions and jet speed, so the calculated angle is not a verified hit.
 
 After a valid target disappears, its presence is remembered for three seconds.
-The wheels stop and alignment waits for a fresh measured bearing; remembered
-coordinates cannot complete alignment or permit aiming. The first off-centre
-fresh target may trigger one pulse immediately; subsequent pulses still require
-the stopped interval and a new observation. A stationary fire changes bearing
+One measured bearing may trigger a single 100-200ms pulse through a detection
+dropout if that measurement is less than 200ms old. Once started, the pulse can
+finish its bounded duration through a brief detection dropout. Empty frames
+never refresh its measurement age/ID or authorize repeated pulses; centring and
+aiming still require fresh detections. Loss of depth or STOP aborts immediately.
+The first off-centre target may trigger one pulse immediately; subsequent pulses
+still require the stopped interval and a new measurement. A stationary fire changes bearing
 in the camera as the base turns, so indefinite blind turning requires odometry
 that the current controller does not have. A homing fault (STATE,8) blocks all
 wheel movement even if later camera readings are valid. Reset and resolve the

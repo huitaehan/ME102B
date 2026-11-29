@@ -25,6 +25,8 @@ constexpr float MOCK_MAX_TURN_DEG_S=30.0f, BASE_TOLERANCE_DEG=3.0f;
 constexpr uint32_t BASE_SETTLE_MS=500, BASE_TIMEOUT_MS=15000;
 // Starting values for VISUAL feedback, not calibrated wheel speed/RPM.
 constexpr uint32_t TRACK_FRESH_MS=500, TURN_PAUSE_MS=300, TURN_SETTLE_MS=600;
+constexpr uint32_t TURN_MIN_PULSE_MS=100, TURN_MAX_PULSE_MS=200;
+constexpr uint32_t TURN_RETAIN_BEARING_MS=200; // permit ONE pulse through a short dropout
 constexpr uint32_t TARGET_MEMORY_MS=3000; // remember presence, not a fresh bearing
 constexpr int TURN_MIN_PWM=45, TURN_MAX_PWM=65;
 
@@ -44,6 +46,9 @@ constexpr int MOTOR_FULL_STEPS_PER_REV=200, DRIVER_MICROSTEPS=1;
 constexpr float TURRET_GEAR_RATIO=1.0f;
 constexpr float STEPS_PER_DEGREE=MOTOR_FULL_STEPS_PER_REV*DRIVER_MICROSTEPS*TURRET_GEAR_RATIO/360.0f;
 constexpr float MIN_ANGLE=0, MAX_ANGLE=85;
+constexpr float POST_HOME_ELEVATION_DEG=0; // forward, parallel to the ground
+static_assert(POST_HOME_ELEVATION_DEG>=MIN_ANGLE && POST_HOME_ELEVATION_DEG<=MAX_ANGLE,
+              "Post-home elevation must be inside turret travel limits");
 constexpr float MIN_RANGE_M=0.10f, MAX_RANGE_M=2.0f;
 constexpr uint32_t AIM_TIMEOUT_MS=3000;
 
@@ -80,14 +85,19 @@ uint32_t alignedSince=0, alignedFrames=0, baseCheckedFrame=0;
 float baseHeadingDeg=0, bearingDeg=0, bearingHeadingDeg=0;
 float mockLeftM=0, mockRightM=0, mockLeftSpeed=0, mockRightSpeed=0;
 bool trackingSession=false, physicalAligned=false, wheelPulseActive=false, wheelWaitAfterPulse=false;
+bool practiceAim=false; // explicit session, wheels/pump disabled, elevation still real
 uint32_t physicalCenteredSince=0, physicalCenteredFrames=0, physicalCheckedFrame=0;
 uint32_t wheelPulseStarted=0, wheelPulseDuration=0, wheelLastStop=0, wheelCommandFrame=0;
 uint32_t lastMeasuredTarget=0;
+uint32_t measuredTargetFrame=0;
 uint32_t lastBaseWaitAt=0;
 const char *lastBaseWaitReason="";
 int wheelLeftDuty=0, wheelRightDuty=0, pulseYawSign=0;
 
 float baseErrorDeg() { return bearingDeg-(baseHeadingDeg-bearingHeadingDeg); }
+bool practiceMeasurementReady() {
+  return haveBearing && rangeKnown && millis()-lastMeasuredTarget<TRACK_FRESH_MS;
+}
 bool baseAligned() {
   if(trackingSession) return rangeKnown && haveBearing && physicalAligned && targetVisible() &&
     millis()-lastVision<TRACK_FRESH_MS && fabsf(bearingDeg)<=BASE_TOLERANCE_DEG;
@@ -109,7 +119,7 @@ void stopBase() {
 // SERVICE FUNCTION: Turn the water pump on or off.
 void pump(bool on) {
   if(DEMO_MODE) return;
-  if(AIM_ONLY) on=false;
+  if(AIM_ONLY || practiceAim) on=false;
   if(trackingSession && !baseAligned()) on=false;
   digitalWrite(PUMP_PIN, (on==PUMP_ACTIVE_HIGH)?HIGH:LOW);
 }
@@ -177,11 +187,20 @@ void acceptLine(char *line) {
     if(AIM_ONLY || DEMO_MODE) Serial.println("CAPS,SAFE_AIM_V1");
     Serial.println("CAPS,BASE_ALIGN_V1,TRACK,TRACK_START");
     if(ALLOW_SERIAL_START && !DEMO_MODE) Serial.println("CAPS,PHYSICAL_START_V1");
+    if(AIM_ONLY && !DEMO_MODE) Serial.println("CAPS,PRACTICE_AIM_V1");
     if(DEMO_MODE) Serial.println("CAPS,MOCK_BASE_V1,TARGET,MOCK_START");
     return;
   }
+  if(!strcmp(line,"PRACTICE_AIM_START")) {
+    if(DEMO_MODE || !AIM_ONLY || state!=WAIT_START || trackingSession || mockRun || practiceAim) {
+      Serial.println("ERR,PRACTICE_AIM_START,NOT_ALLOWED"); return;
+    }
+    practiceAim=true; targetSequence=0; haveVision=fire=rangeKnown=haveBearing=false;
+    physicalAligned=false; stopBase(); pump(false);
+    Serial.println("PRACTICE_READY,WHEELS_OFF,PUMP_OFF"); return;
+  }
   if(!strcmp(line,"TRACK_START")) {
-    if(state!=WAIT_START || mockRun) { Serial.println("ERR,TRACK_START,NOT_ALLOWED"); return; }
+    if(state!=WAIT_START || mockRun || practiceAim) { Serial.println("ERR,TRACK_START,NOT_ALLOWED"); return; }
     trackingSession=true; haveBearing=physicalAligned=false; targetSequence=0;
     haveVision=fire=rangeKnown=false; stopBase();
     Serial.println("TRACK_READY,BASE_ALIGN_V1"); return; // does not start/home
@@ -209,7 +228,7 @@ void acceptLine(char *line) {
     return;
   }
   if(!strncmp(line,"TRACK,",6)) {
-    if(!trackingSession || mockRun) { Serial.println("ERR,TRACK,SESSION_REQUIRED"); return; }
+    if((!trackingSession && !practiceAim) || mockRun) { Serial.println("ERR,TRACK,SESSION_REQUIRED"); return; }
     unsigned long sequence=0; int detected=-1, used=0;
     float d=0,c=0,yaw=0;
     if(sscanf(line,"TRACK,%lu,%d,%f,%f,%f%n",&sequence,&detected,&d,&c,&yaw,&used)!=5 ||
@@ -226,13 +245,15 @@ void acceptLine(char *line) {
     haveVision=true; lastVision=millis(); ++frameId;
     if(!detected) {
       bool remembered=fire && millis()-lastMeasuredTarget<TARGET_MEMORY_MS;
-      if(haveBearing && remembered) Serial.println("TARGET_MEMORY,WAITING_FOR_FRESH_BEARING,MOTORS_OFF");
+      if(haveBearing && remembered) Serial.println("TARGET_MEMORY,BRIEF_BEARING_HOLD,ONE_PULSE_MAX");
       haveBearing=false; physicalAligned=false; physicalCenteredFrames=0;
-      stopBase(); // never issue/continue a turn or aim from a remembered bearing
+      // A recent measured bearing can support one bounded turn pulse. Don't
+      // refresh its age/ID with empty frames; depth loss and STOP still abort.
+      if(!remembered || !rangeKnown) stopBase();
       if(!remembered) { fire=rangeKnown=false; distanceM=confidence=0; }
       return;
     }
-    fire=rangeKnown=haveBearing=true; lastMeasuredTarget=millis();
+    fire=rangeKnown=haveBearing=true; lastMeasuredTarget=millis(); measuredTargetFrame=frameId;
     distanceM=d; confidence=c; bearingDeg=yaw;
     if(!fire || fabsf(yaw)>BASE_TOLERANCE_DEG) {
       physicalAligned=false; physicalCenteredFrames=0;
@@ -302,6 +323,7 @@ void acceptLine(char *line) {
     if(state!=CALCULATE_AIM || !aimPending || replyId!=aimRequestId) return;
     if(millis()-aimRequestedAt>=AIM_TIMEOUT_MS || !isfinite(angle) ||
        angle<MIN_ANGLE || angle>MAX_ANGLE) { transition(FAULT); return; }
+    if(practiceAim && !practiceMeasurementReady()) { transition(WAIT_RANGE); return; }
     if(!targetVisible() || !targetInRange() || ((mockRun || trackingSession) && !baseAligned()) ||
        fabsf(distanceM-aimDistanceM)>0.05f) { transition(CHARACTERIZE); return; }
     aimPending=false; aimAt(angle); aimSet=true;
@@ -310,7 +332,7 @@ void acceptLine(char *line) {
   int detected=-1, consumed=0; float d=0,c=0;
   if(sscanf(line,"FIRE,%d,%f,%f%n",&detected,&d,&c,&consumed)!=3 || line[consumed]) return;
   if(mockRun) { Serial.println("ERR,FIRE,USE_TARGET_IN_MOCK"); return; }
-  if(trackingSession) { Serial.println("ERR,FIRE,USE_TRACK"); return; }
+  if(trackingSession || practiceAim) { Serial.println("ERR,FIRE,USE_TRACK"); return; }
   if((detected!=0 && detected!=1) || !isfinite(d) || !isfinite(c) || c<0 || c>1) return;
   if(detected && (d<=0 || c<=0.40f)) return;
   demoCamera=false;
@@ -401,6 +423,9 @@ void serviceStepper() {
   bool towardHome=home? !homeReleasing:target<position;
 
   if(!home && towardHome && switchRaw) { transition(FAULT); return; }
+  if(!home && !towardHome && switchRaw && position>=long(ceilf(8*STEPS_PER_DEGREE))) {
+    Serial.println("ERR,HOME_SWITCH_DID_NOT_RELEASE"); transition(FAULT); return;
+  }
   digitalWrite(DIR_PIN,(towardHome==HOME_DIR_HIGH)?HIGH:LOW);
   delayMicroseconds(3);
   digitalWrite(STEP_PIN,HIGH); pulseHigh=true; pulseStarted=micros();
@@ -437,16 +462,22 @@ void reportBaseWait(const char *reason) {
   if(state!=ALIGN_BASE) return;
   if(strcmp(reason,lastBaseWaitReason) || millis()-lastBaseWaitAt>=1000) {
     lastBaseWaitReason=reason; lastBaseWaitAt=millis();
-    Serial.printf("BASE_WAIT,%s,FIRE_%d,RANGE_%d,BEARING_%d,AGE_%lu_MS\n",
+    Serial.printf("BASE_WAIT,%s,FIRE_%d,RANGE_%d,BEARING_%d,MEASUREMENT_AGE_%lu_MS\n",
                   reason,int(fire),int(rangeKnown),int(haveBearing),
-                  (unsigned long)(millis()-lastVision));
+                  (unsigned long)(millis()-lastMeasuredTarget));
   }
 }
 
 void servicePhysicalBase() {
+  if(practiceAim) { stopBase(); return; }
   if(!trackingSession || mockRun) return;
   uint32_t now=millis();
-  bool fresh=targetVisible() && rangeKnown && haveBearing && now-lastVision<TRACK_FRESH_MS;
+  if(wheelPulseActive && now-wheelPulseStarted>=wheelPulseDuration) stopBase();
+  uint32_t age=now-lastMeasuredTarget;
+  bool currentBearing=haveBearing && age<TRACK_FRESH_MS;
+  bool retainedBearing=measuredTargetFrame && age<TURN_RETAIN_BEARING_MS;
+  bool finishingPulse=wheelPulseActive && age<TRACK_FRESH_MS;
+  bool fresh=targetVisible() && rangeKnown && (currentBearing || retainedBearing || finishingPulse);
   if(!fresh) {
     reportBaseWait(!targetVisible()?"NO_VISIBLE_TARGET":!rangeKnown?"NO_VALID_RANGE":
                   !haveBearing?"NO_FRESH_BEARING":"STALE_OBSERVATION");
@@ -454,8 +485,8 @@ void servicePhysicalBase() {
   }
   if(state!=ALIGN_BASE) { stopBase(); return; }
   float error=bearingDeg;
-  if(wheelPulseActive && now-wheelPulseStarted>=wheelPulseDuration) stopBase();
   if(fabsf(error)<=BASE_TOLERANCE_DEG) {
+    if(!haveBearing) { reportBaseWait("CENTRE_NEEDS_FRESH_BEARING"); stopBase(); return; }
     reportBaseWait("ALREADY_CENTRED");
     stopBase();
     if(frameId!=physicalCheckedFrame) {
@@ -468,11 +499,11 @@ void servicePhysicalBase() {
   }
   physicalAligned=false; physicalCenteredFrames=0; physicalCheckedFrame=frameId;
   if(wheelPulseActive) return;
-  if(frameId==wheelCommandFrame) { reportBaseWait("NEED_NEW_OBSERVATION"); return; }
+  if(measuredTargetFrame==wheelCommandFrame) { reportBaseWait("NEED_NEW_OBSERVATION"); return; }
   // One bounded pulse per new observation, then wait for an observation received
   // after the coast/settle interval. Never repeatedly pulse from one stale image.
   if(wheelWaitAfterPulse && (now-wheelLastStop<TURN_PAUSE_MS ||
-      int32_t(lastVision-wheelLastStop)<int32_t(TURN_PAUSE_MS))) {
+      int32_t(lastMeasuredTarget-wheelLastStop)<int32_t(TURN_PAUSE_MS))) {
     reportBaseWait("SETTLING_AFTER_PULSE"); return;
   }
   int duty=int(fminf(TURN_MAX_PWM,TURN_MIN_PWM+0.7f*fabsf(error)));
@@ -480,8 +511,8 @@ void servicePhysicalBase() {
   BaseDemand demand=baseDemand(error>0?BaseMotion::Left:BaseMotion::Right,duty);
   wheelLeftDuty=demand.left*RoverPins::LEFT_FORWARD_SIGN;
   wheelRightDuty=demand.right*RoverPins::RIGHT_FORWARD_SIGN;
-  wheelPulseDuration=uint32_t(fmaxf(30,fminf(80,3*fabsf(error))));
-  wheelPulseStarted=now; wheelPulseActive=true; wheelWaitAfterPulse=true; wheelCommandFrame=frameId;
+  wheelPulseDuration=uint32_t(fmaxf(TURN_MIN_PULSE_MS,fminf(TURN_MAX_PULSE_MS,10*fabsf(error))));
+  wheelPulseStarted=now; wheelPulseActive=true; wheelWaitAfterPulse=true; wheelCommandFrame=measuredTargetFrame;
   if(!DEMO_MODE) {
     digitalWrite(RoverPins::WHEEL_STBY,LOW);
     digitalWrite(RoverPins::LEFT_IN1,wheelLeftDuty>0?HIGH:LOW);
@@ -552,7 +583,8 @@ void serviceStateMachine() {
       if(switchRaw && switchStable && !homeReleasing) {
         position=target=0; homed=true;
         transition(SEARCH);
-        aimAt(MAX_ANGLE);
+        aimAt(POST_HOME_ELEVATION_DEG);
+        Serial.println("POST_HOME,LOWERING_TO_FORWARD_HORIZONTAL; wait for movement to finish");
       } else if(elapsed(HOMING_TIMEOUT_MS)) transition(FAULT);
       break;
     case SEARCH:
@@ -567,6 +599,7 @@ void serviceStateMachine() {
 
       if(!targetVisible()) transition(SEARCH);
       else if(!rangeKnown) transition(WAIT_RANGE);
+      else if(practiceAim && !practiceMeasurementReady()) transition(WAIT_RANGE);
       else if((mockRun || trackingSession) && !baseAligned()) transition(ALIGN_BASE);
       else transition(targetInRange()?CALCULATE_AIM:DRIVE);
       break;
@@ -575,7 +608,7 @@ void serviceStateMachine() {
       // resume characterization/alignment. An explicit no-fire frame can search.
       pump(false); stopMotion();
       if(visionFresh() && !fire) transition(SEARCH);
-      else if(targetVisible() && rangeKnown) transition(CHARACTERIZE);
+      else if(targetVisible() && rangeKnown && (!practiceAim || practiceMeasurementReady())) transition(CHARACTERIZE);
       break;
     case ALIGN_BASE:
       if(!targetVisible()) transition(SEARCH);
@@ -592,6 +625,7 @@ void serviceStateMachine() {
 
       if(!targetVisible()) { transition(SEARCH); break; }
       if(!rangeKnown) { transition(WAIT_RANGE); break; }
+      if(practiceAim && !practiceMeasurementReady()) { transition(WAIT_RANGE); break; }
       if((mockRun || trackingSession) && !baseAligned()) { transition(ALIGN_BASE); break; }
       if(!targetInRange()) { transition(DRIVE); break; }
       if((!DEMO_MODE || mockRun) && (aimPending || aimSet) && fabsf(distanceM-aimDistanceM)>0.05f) {
@@ -622,6 +656,7 @@ void serviceStateMachine() {
       if(startButtonPressed()) { transition(HOMING); break; }
       if(!targetVisible()) transition(SEARCH);
       else if(!rangeKnown) transition(WAIT_RANGE);
+      else if(practiceAim && !practiceMeasurementReady()) transition(WAIT_RANGE);
       else if(trackingSession && !baseAligned()) transition(ALIGN_BASE);
       else if(fabsf(distanceM-aimDistanceM)>0.05f) transition(CHARACTERIZE);
       break;

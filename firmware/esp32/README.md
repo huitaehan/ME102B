@@ -417,7 +417,7 @@ tests. Turning powers only the right wheel forward for a left turn and only the
 left wheel forward for a right turn, with the unused channel coasting. This is an
 arc rather than an in-place spin. The forward mapping requests equal logical PWM
 on both wheels, but automatic forward approach remains disabled.
-Turning uses 45-65/255 PWM in 30-80 ms pulses separated by fresh visual
+Turning uses 45-65/255 PWM in 100-200 ms pulses separated by fresh visual
 feedback and at least 300 ms coast; PWM is not encoder-controlled speed. Freshness
 is 500 ms; +/-3-degree alignment must hold across three frames spanning 600 ms.
 Forward approach and encoder speed control remain unimplemented. The nominal

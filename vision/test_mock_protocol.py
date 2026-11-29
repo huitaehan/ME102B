@@ -4,7 +4,8 @@ from unittest.mock import patch
 import fire_serial_bridge
 
 from fire_serial_bridge import (mock_target_message, start_mock_session, depth_message,
-                                start_base_tracking, start_physical_session, tracking_message)
+                                start_base_tracking, start_physical_session, start_practice_session,
+                                solve_request, tracking_message)
 from turret_angle_calculator import TurretCalibration
 import math
 from realsense_backend import DepthScene, DepthDetection
@@ -23,6 +24,33 @@ class FakeSerial:
 
 
 class MockProtocolTests(unittest.TestCase):
+    def test_practice_handshake_requires_firmware_interlock(self):
+        link = FakeSerial([b'CAPS,PRACTICE_AIM_V1,RANGE_WAIT_V1,SAFE_AIM_V1\n',
+                           b'PRACTICE_READY,WHEELS_OFF,PUMP_OFF\n'])
+        start_practice_session(link, timeout=.1)
+        self.assertEqual(link.sent, [b'CAPS\n', b'PRACTICE_AIM_START\n'])
+        link = FakeSerial([b'CAPS,SAFE_AIM_V1,RANGE_WAIT_V1\n'])
+        with self.assertRaisesRegex(RuntimeError, 'PRACTICE_AIM_V1'):
+            start_practice_session(link, timeout=.001)
+        self.assertNotIn(b'PRACTICE_AIM_START\n', link.sent)
+
+    def test_practice_rejection_does_not_retry_stateful_command(self):
+        link = FakeSerial([b'CAPS,PRACTICE_AIM_V1,RANGE_WAIT_V1,SAFE_AIM_V1\n',
+                           b'ERR,PRACTICE_AIM_START,NOT_ALLOWED\n'])
+        with self.assertRaisesRegex(RuntimeError, 'reset ESP32'):
+            start_practice_session(link, timeout=.1)
+        self.assertEqual(link.sent.count(b'PRACTICE_AIM_START\n'), 1)
+
+    def test_only_practice_can_solve_off_centre_target(self):
+        c = TurretCalibration(.3, .2, -.1, 0, .2, 0, 5, 0, 85)
+        args = SimpleNamespace(turret_calibration=c, alignment_deadband_deg=3,
+                               practice_aim=False)
+        g = SimpleNamespace(distance_m=1, yaw_error_deg=20)
+        self.assertEqual(solve_request('AIM_REQUEST,7,1,0,85', args, g), 'AIM_ERROR,7\n')
+        args.practice_aim=True
+        self.assertTrue(solve_request('AIM_REQUEST,7,1,0,85', args, g).startswith('AIM_RESULT,7,'))
+        self.assertEqual(solve_request('AIM_REQUEST,7,1,0,85', args, None), 'AIM_ERROR,7\n')
+
     def test_physical_start_requires_capability_and_acknowledgement(self):
         link = FakeSerial([b'CAPS,PHYSICAL_START_V1\n', b'STATE,1\n', b'STARTED,HOMING\n'])
         start_physical_session(link, timeout=.1)

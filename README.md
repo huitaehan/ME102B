@@ -273,6 +273,10 @@ For the connected AI Camera + D435i on Pi:
 .venv/bin/python main.py --port /dev/ttyACM0 --dual-depth --imx500-model models/imx500/packaged/network.rpk --dual-calibration dual_camera_calibration.json --imx500-box-order xyxy --imx500-box-units pixels --turret-config vision/turret_angle_config.json --preview-port 8080
 ```
 
+For live homing/depth/elevation practice without wheel rotation, use
+[`practice_aim.py`](practice_aim.py) and the [practice instructions](vision/PRACTICE_AIM.md).
+The same FireTurret firmware enforces wheel/pump disable for that explicit session.
+
 Upload current FireTurret first. Its default `AIM_ONLY=true` blocks pump output
 even in physical mode, uses the Pi angle calculation, and holds at state 11 after
 the commanded steps finish. `DEMO_MODE` remains true by default. For a physical
@@ -288,6 +292,11 @@ to retain manual START14/SCL20 operation. The physical limit remains SDA/GPIO22.
 No serial angle bypasses home. The driver releases between moves: the owner
 reports the turret stays put without current. Do not move it manually after homing;
 position remains an open-loop estimate and external movement requires re-homing.
+After establishing the upward 90-degree reference, the controller now parks at
+forward horizontal (POST_HOME_ELEVATION_DEG=0), not 85 degrees. This is 50 full
+steps at 1:1 gearing and takes about 18 seconds at the current 5 degrees/second.
+Target processing into alignment waits for that movement to finish. The limit
+must release within the initial move away or a fault stops the turret.
 Without `--align-base`, centre the target manually. Opt-in visual alignment is
 described below; it is implemented but still needs hardware direction/PWM testing.
 The example 7.3209-degree elevation corresponds to 735 microsteps from 90-degree
@@ -316,12 +325,16 @@ the left wheel forward for a right turn. The unused wheel coasts, so actual moti
 is an arc and is corrected using fresh camera observations. The shared forward
 mapping requests equal logical PWM on both wheels; automatic forward approach
 remains disabled, and equal PWM does not guarantee straight travel.
-Starting settings are 45-65/255 PWM, 30-80 ms pulses, at least 300 ms coast
+Starting settings are 45-65/255 PWM, 100-200 ms pulses, at least 300 ms coast
 between pulses, and a fresh observation received after that pause before another
 pulse. One image cannot cause repeated pulses. Speed is NOT regulated in RPM;
 motor gearing, load and battery determine actual speed, so tune on the real rover.
-Fresh tracking expires at 500 ms. Loss of fire/depth, STOP, faults or leaving Align
-base stop wheel commands; pulses also expire locally without any Pi response.
+Fresh tracking expires at 500 ms. A measured bearing can authorize one pulse
+through a detection dropout up to 200ms old; empty frames never refresh that
+measurement or authorize repeated pulses. An active pulse can finish its bounded
+duration through a brief detection dropout. New pulses need new measurements,
+and centring/aiming always need fresh detections. Loss of depth, STOP, faults or
+leaving Align base stop wheel commands; pulses expire locally without a Pi response.
 Short-brake PWM is used on the driven channel; the unused channel coasts. Both
 channels enter standby/coast between pulses, per the
 [TB6612 truth table](https://toshiba.semicon-storage.com/info/datasheet_en_20141001.pdf?did=10660).

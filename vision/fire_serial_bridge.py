@@ -47,7 +47,8 @@ def solve_request(line, args, guidance=None):
                 raise ValueError('No overlap between firmware and configured angle limits')
             result = calculate_aim(distance, guidance.yaw_error_deg, replace(
                 calibration, min_elevation_deg=lower, max_elevation_deg=upper))
-            if abs(result.base_yaw_error_deg) > args.alignment_deadband_deg:
+            if (not getattr(args, 'practice_aim', False) and
+                    abs(result.base_yaw_error_deg) > args.alignment_deadband_deg):
                 raise ValueError('Align the drive base before elevation aiming')
             angle = result.elevation_deg
         else:
@@ -172,6 +173,21 @@ def start_physical_session(link, timeout=10.0):
     raise RuntimeError('No START acknowledgement; reset ESP32 before retrying')
 
 
+def start_practice_session(link, timeout=10.0):
+    """Require an ESP-enforced wheel/pump interlock before elevation practice."""
+    require_capabilities(link, {'PRACTICE_AIM_V1', 'RANGE_WAIT_V1', 'SAFE_AIM_V1'}, timeout)
+    link.write(b'PRACTICE_AIM_START\n')
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        line = link.readline().decode('ascii', errors='replace').strip()
+        if line == 'PRACTICE_READY,WHEELS_OFF,PUMP_OFF':
+            print(line, flush=True)
+            return
+        if line.startswith('ERR,PRACTICE_AIM_START'):
+            raise RuntimeError(line + '; reset ESP32 before practice')
+    raise RuntimeError('No practice acknowledgement; reset ESP32 before retrying')
+
+
 def depth_message(scene, sequence=None):
     """Preserve three states: no fire, valid target, and fire with unknown range."""
     message = scene.fire_message()
@@ -182,7 +198,7 @@ def depth_message(scene, sequence=None):
     return message
 
 
-def main():
+def main(*, practice_aim=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True, help='e.g. /dev/ttyUSB0 or COM5')
     parser.add_argument('--camera', default='0', help='OpenCV camera index or URL')
@@ -226,7 +242,16 @@ def main():
                         help='Send TARGET observations to DEMO_MODE ESP32; simulate all actuators/sensors')
     parser.add_argument('--align-base', action='store_true',
                         help='Opt in to TB6612 single-wheel turn alignment using measured depth and fresh bearing')
+    parser.add_argument('--practice-aim', action='store_true', default=practice_aim,
+                        help='Live elevation-only practice; firmware must disable wheels and pump')
     args = parser.parse_args()
+    if args.practice_aim:
+        if args.align_base or args.mock_base or args.wait_for_start:
+            parser.error('Practice aiming cannot be combined with align-base, mock-base or wait-for-start')
+        if args.turret_config is None or not (args.dual_depth or args.realsense):
+            parser.error('Practice aiming requires --turret-config and measured --dual-depth/--realsense')
+        print('PRACTICE AIM: homing and elevation enabled; wheels and pump disabled. '
+              'Place the target in front: this mode does not correct horizontal aim.', flush=True)
     if args.wait_for_start and (not args.align_base or args.start):
         parser.error('--wait-for-start requires --align-base and cannot be combined with --start')
     args.turret_calibration = None
@@ -359,11 +384,13 @@ def main():
             require_capabilities(link, {'SAFE_AIM_V1'})
         if args.mock_base:
             start_mock_session(link, require_range_wait=args.dual_depth or args.realsense)
+        elif args.practice_aim:
+            start_practice_session(link)
         elif args.align_base:
             start_base_tracking(link)
         elif args.dual_depth or args.realsense:
             require_capabilities(link, {'RANGE_WAIT_V1'})
-        if args.start or (args.align_base and not args.wait_for_start):
+        if args.start or args.practice_aim or (args.align_base and not args.wait_for_start):
             start_physical_session(link)
         sequence = 0
         track_sequence = 0
@@ -443,7 +470,7 @@ def main():
                 else:
                     message = observation(boxes, args.flame_height_cm, args.focal_length_px)
             if message is not None:
-                if args.align_base and message != 'RANGE_UNKNOWN\n':
+                if (args.align_base or args.practice_aim) and message != 'RANGE_UNKNOWN\n':
                     track_sequence += 1
                     message = tracking_message(track_sequence, guidance, args.turret_calibration)
                 link.write(message.encode('ascii'))

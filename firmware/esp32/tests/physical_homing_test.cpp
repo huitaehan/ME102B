@@ -33,12 +33,25 @@ int main() {
   switchRaw=true; switchStable=false;
   serviceStepper(); assert(!stepperEnabled && !homed);
   switchStable=true; serviceStateMachine();
-  assert(state==SEARCH && homed && target>0); // automatic move off the reference
+  assert(state==SEARCH && homed && POST_HOME_ELEVATION_DEG==0);
+  assert(target==lroundf(90*STEPS_PER_DEGREE));
+  assert(target==50); // 200-step motor, full-step, 1:1: vertical to forward horizontal
+  // A visible target cannot start characterization while the nozzle is parking.
+  fire=haveVision=rangeKnown=true; lastVision=millis();
+  serviceStateMachine(); assert(state==SEARCH);
   serviceStepper(); mockMillis+=3; serviceStepper();
   assert(pulseHigh && digitalValues[DIR_PIN]==!int(HOME_DIR_HIGH));
   mockMillis+=1; serviceStepper();
   position=target; switchRaw=switchStable=false;
   serviceStepper(); assert(digitalValues[ENABLE_PIN]==HIGH && !stepperEnabled);
+
+  // A switch still pressed well into the park move is a fault, not permission
+  // to continue all the way through the 90-degree move.
+  state=SEARCH; homed=true; pulseHigh=false;
+  position=long(ceilf(8*STEPS_PER_DEGREE)); target=50;
+  switchRaw=switchStable=true; nextStep=micros();
+  stepperEnabled=true; serviceStepper();
+  assert(state==FAULT && digitalValues[ENABLE_PIN]==HIGH && !homed);
 
   // A stuck release switch or excessive seek travel stops all motion.
   mockLowPins[HOME_PIN]=true; transition(HOMING);
