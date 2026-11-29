@@ -1,6 +1,7 @@
 """YOLO -> ESP32 USB serial bridge; run from repository root."""
 import argparse
 from collections import deque
+from dataclasses import replace
 import importlib.util
 import math
 from pathlib import Path
@@ -8,8 +9,10 @@ import time
 
 if __package__:
     from .base_guidance import guidance_from_boxes
+    from .turret_angle_calculator import calculate_aim, load_calibration, base_yaw_error_deg
 else:
     from base_guidance import guidance_from_boxes
+    from turret_angle_calculator import calculate_aim, load_calibration, base_yaw_error_deg
 
 SOLVER_PATH = Path(__file__).resolve().parents[1] / 'Calcs and Shooting' / 'Projectile Motion Calculation.py'
 _spec = importlib.util.spec_from_file_location('projectile_solver', SOLVER_PATH)
@@ -17,7 +20,7 @@ solver = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(solver)
 
 
-def solve_request(line, args):
+def solve_request(line, args, guidance=None):
     """Answer ESP32 trajectory requests using metres and degrees."""
     if not line.startswith('AIM_REQUEST,'):
         return None
@@ -31,12 +34,29 @@ def solve_request(line, args):
             raise ValueError('Nonfinite request')
         if distance <= 0 or not 0 <= minimum < maximum < 90:
             raise ValueError('Invalid geometry')
-        if args.jet_speed_m_s is None:
-            raise ValueError('Jet calibration missing')
-        angle = solver.launch_angle(
-            distance, args.target_height_m, args.jet_speed_m_s,
-            args.nozzle_length_m, args.turret_x_m, args.turret_y_m,
-            args.base_height_m, beta_min=minimum, beta_max=maximum)
+        calibration = getattr(args, 'turret_calibration', None)
+        if calibration is not None:
+            # Use a fresh bearing from the same selected target, not a centred
+            # assumption. ESP32's request distance must still match this frame.
+            if guidance is None or abs(guidance.distance_m-distance) > 0.05:
+                raise ValueError('Current matching target guidance is required')
+            c = calibration.checked_values()
+            lower = max(minimum, c['min_elevation_deg'])
+            upper = min(maximum, c['max_elevation_deg'])
+            if lower >= upper:
+                raise ValueError('No overlap between firmware and configured angle limits')
+            result = calculate_aim(distance, guidance.yaw_error_deg, replace(
+                calibration, min_elevation_deg=lower, max_elevation_deg=upper))
+            if abs(result.base_yaw_error_deg) > args.alignment_deadband_deg:
+                raise ValueError('Align the drive base before elevation aiming')
+            angle = result.elevation_deg
+        else:
+            if args.jet_speed_m_s is None:
+                raise ValueError('Jet calibration missing')
+            angle = solver.launch_angle(
+                distance, args.target_height_m, args.jet_speed_m_s,
+                args.nozzle_length_m, args.turret_x_m, args.turret_y_m,
+                args.base_height_m, beta_min=minimum, beta_max=maximum)
         if not math.isfinite(angle) or not minimum <= angle <= maximum:
             raise ValueError('Invalid angle')
         return f'AIM_RESULT,{request_id},{angle:.4f}\n'
@@ -62,6 +82,15 @@ def mock_target_message(sequence, guidance):
         return f'TARGET,{sequence},0,0,0,0\n'
     return (f'TARGET,{sequence},1,{guidance.distance_m:.4f},'
             f'{guidance.confidence:.4f},{guidance.yaw_error_deg:.3f}\n')
+
+
+def tracking_message(sequence, guidance, calibration):
+    """Atomic measured range and mount-corrected turn for real base alignment."""
+    if guidance is None:
+        return f'TRACK,{sequence},0,0,0,0\n'
+    yaw = base_yaw_error_deg(guidance.distance_m, guidance.yaw_error_deg, calibration)
+    return (f'TRACK,{sequence},1,{guidance.distance_m:.4f},'
+            f'{guidance.confidence:.4f},{yaw:.3f}\n')
 
 
 def require_capabilities(link, required, timeout=10.0):
@@ -111,6 +140,21 @@ def start_mock_session(link, timeout=10.0, require_range_wait=False):
     raise RuntimeError('ESP32 did not acknowledge MOCK_START; reset it before retrying')
 
 
+def start_base_tracking(link, timeout=10.0):
+    """Enable observation protocol, not motion/start; operator still homes first."""
+    require_capabilities(link, {'BASE_ALIGN_V1', 'RANGE_WAIT_V1'}, timeout)
+    link.write(b'TRACK_START\n')
+    deadline = time.monotonic()+timeout
+    while time.monotonic()<deadline:
+        line = link.readline().decode('ascii', errors='replace').strip()
+        if line.startswith('TRACK_READY,BASE_ALIGN_V1'):
+            print(line, flush=True)
+            return
+        if line.startswith('ERR,TRACK_START'):
+            raise RuntimeError(line+'; reset ESP32 before starting alignment')
+    raise RuntimeError('No TRACK_START acknowledgement; reset ESP32 before retrying')
+
+
 def depth_message(scene, sequence=None):
     """Preserve three states: no fire, valid target, and fire with unknown range."""
     message = scene.fire_message()
@@ -145,6 +189,8 @@ def main():
     parser.add_argument('--focal-length-px', type=float,
                         help='Required except with --realsense, which uses SDK intrinsics')
     parser.add_argument('--start', action='store_true', help='Bench test only: requires firmware ALLOW_SERIAL_START=true')
+    parser.add_argument('--turret-config', type=Path,
+                        help='Use the new turret calculator JSON for angle replies; requires SAFE_AIM_V1 firmware')
     parser.add_argument('--jet-speed-m-s', type=float, help='Measured jet exit speed for physical aiming')
     parser.add_argument('--target-height-m', type=float, default=0.0)
     parser.add_argument('--nozzle-length-m', type=float, default=0.0)
@@ -159,7 +205,24 @@ def main():
     parser.add_argument('--alignment-deadband-deg', type=float, default=3.0)
     parser.add_argument('--mock-base', action='store_true',
                         help='Send TARGET observations to DEMO_MODE ESP32; simulate all actuators/sensors')
+    parser.add_argument('--align-base', action='store_true',
+                        help='Opt in to TB6612 single-wheel turn alignment using measured depth and fresh bearing')
     args = parser.parse_args()
+    args.turret_calibration = None
+    if args.turret_config is not None:
+        try:
+            args.turret_calibration = load_calibration(args.turret_config)
+            args.turret_calibration.checked_values()
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        args.base_guidance = True
+        print('AIM CONFIG: using ' + str(args.turret_config) +
+              '; current settings are provisional. Firmware must keep pump disabled.', flush=True)
+    if args.align_base:
+        if args.mock_base or args.turret_calibration is None or not (args.dual_depth or args.realsense):
+            parser.error('--align-base requires --turret-config and measured --dual-depth/--realsense; omit --mock-base')
+        if args.alignment_deadband_deg != 3.0:
+            parser.error('--align-base currently requires the firmware 3-degree alignment deadband')
     if args.preview_port is not None and (not args.dual_depth or not 1 <= args.preview_port <= 65535):
         parser.error('--preview-port requires --dual-depth and a port between 1 and 65535')
     if args.dual_depth and (not args.imx500_model or not args.dual_calibration):
@@ -172,7 +235,7 @@ def main():
         args.base_guidance = True
         if args.start:
             parser.error('Use --mock-base without --start')
-        if args.jet_speed_m_s is None:
+        if args.jet_speed_m_s is None and args.turret_calibration is None:
             parser.error('--mock-base needs --jet-speed-m-s (an example value is allowed for mock only)')
     if args.base_guidance and args.imx500_model and not args.dual_depth:
         parser.error('Base guidance currently supports CPU image inference only')
@@ -271,16 +334,22 @@ def main():
             preview = BridgePreview(args.preview_port)
         link = serial.Serial(args.port, 115200, timeout=0.1, write_timeout=1)
         time.sleep(2)  # Allow ESP32 USB auto-reset to finish.
+        if args.turret_calibration is not None:
+            require_capabilities(link, {'SAFE_AIM_V1'})
         if args.mock_base:
             start_mock_session(link, require_range_wait=args.dual_depth or args.realsense)
+        elif args.align_base:
+            start_base_tracking(link)
         elif args.dual_depth or args.realsense:
             require_capabilities(link, {'RANGE_WAIT_V1'})
         if args.start:
             link.write(b'START\n')
         sequence = 0
+        track_sequence = 0
         range_ready = True
         last_depth_notice = 0.0
         while True:
+            guidance = None
             if args.dual_depth:
                 frame, scene = camera.capture()
                 if preview is not None:
@@ -353,6 +422,9 @@ def main():
                 else:
                     message = observation(boxes, args.flame_height_cm, args.focal_length_px)
             if message is not None:
+                if args.align_base and message != 'RANGE_UNKNOWN\n':
+                    track_sequence += 1
+                    message = tracking_message(track_sequence, guidance, args.turret_calibration)
                 link.write(message.encode('ascii'))
             while link.in_waiting:
                 line = link.readline().decode('ascii', errors='replace').strip()
@@ -361,8 +433,9 @@ def main():
                     preview.state_line = 'ESP32 ' + line
                 # RANGE_UNKNOWN cancels a pending aim on ESP32. Do not solve a
                 # queued request against its former distance during that wait.
-                reply = solve_request(line, args) if range_ready else None
+                reply = solve_request(line, args, guidance) if range_ready else None
                 if reply is not None:
+                    print('Pi -> ' + reply.strip(), flush=True)
                     link.write(reply.encode('ascii'))
     except KeyboardInterrupt:
         pass

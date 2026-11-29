@@ -3,44 +3,61 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "RoverPins.h"
+#include "BaseDrive.h"
+#if defined(ARDUINO_ARCH_ESP32) && !defined(ARDUINO_ADAFRUIT_FEATHER_ESP32_V2)
+#error Select Adafruit ESP32 Feather V2: current GPIO7/8 wiring is package-specific.
+#endif
 
-constexpr bool DEMO_MODE=true;
+#ifndef TURRET_DEMO_MODE
+#define TURRET_DEMO_MODE false
+#endif
+constexpr bool DEMO_MODE=TURRET_DEMO_MODE;
+// Keep true while using provisional trajectory values: elevation can move in
+// physical mode after homing, but the pump is blocked and holds at the aim angle.
+constexpr bool AIM_ONLY=true;
 constexpr uint32_t DEMO_MOTION_MS=1000, DEMO_FRAME_MS=100;
-// Explicit MOCK_START is accepted ONLY in DEMO_MODE. No wheel GPIO is assigned.
+// Explicit MOCK_START is accepted ONLY in DEMO_MODE and never writes wheel GPIO.
 // Wheel diameter is confirmed; track width/counts are simulation examples only.
 constexpr float MOCK_WHEEL_DIAMETER_M=0.080f;
 constexpr float MOCK_TRACK_WIDTH_M=0.200f, MOCK_COUNTS_PER_WHEEL_REV=360.0f;
 constexpr float MOCK_MAX_TURN_DEG_S=30.0f, BASE_TOLERANCE_DEG=3.0f;
 constexpr uint32_t BASE_SETTLE_MS=500, BASE_TIMEOUT_MS=15000;
+// Starting values for VISUAL feedback, not calibrated wheel speed/RPM.
+constexpr uint32_t TRACK_FRESH_MS=500, TURN_PAUSE_MS=300, TURN_SETTLE_MS=600;
+constexpr int TURN_MIN_PWM=45, TURN_MAX_PWM=65;
 
-constexpr int STEP_PIN=25, DIR_PIN=27, ENABLE_PIN=22;
-// Adafruit ESP32 Feather V2: MI/MISO=21, home=33, A2=34.
-constexpr int START_PIN=21, HOME_PIN=33, PUMP_PIN=32;
-constexpr int FLAME_PIN=34;
-constexpr bool FLAME_CALIBRATED=false;
-constexpr bool FLAME_HIGH_MEANS_FIRE=true;
-constexpr int FLAME_ON_THRESHOLD=2400, FLAME_OFF_THRESHOLD=2000;
-constexpr uint32_t FLAME_SAMPLE_MS=20, FLAME_TIMEOUT_MS=200;
-constexpr int FLAME_SAMPLE_COUNT=8;
+constexpr int STEP_PIN=RoverPins::STEP, DIR_PIN=RoverPins::DIR, ENABLE_PIN=RoverPins::STEP_ENABLE;
+// Adafruit ESP32 Feather V2: start=14, physical limit=SDA/22. No flame sensor input.
+constexpr int START_PIN=RoverPins::START, HOME_PIN=RoverPins::HOME, PUMP_PIN=RoverPins::PUMP_STBY;
+// Pump TB6612 channel A is wired fixed-forward; STBY is the on/off control.
+// AIN1/PWMA=3.3V, AIN2=GND; unused channel B inputs/PWM=GND.
 constexpr bool ALLOW_SERIAL_START=false;
-constexpr bool HOME_DIR_HIGH=true, PUMP_ACTIVE_HIGH=true;
+constexpr bool HOME_DIR_HIGH=RoverPins::HOME_DIR_HIGH, PUMP_ACTIVE_HIGH=true;
 
 constexpr bool CALIBRATED=false;
-constexpr float STEPS_PER_DEGREE=200.0f*16.0f/360.0f;
+// Match the actual motor, DRV8825 MODE wiring and motor-revolutions/nozzle-revolution.
+// Same full-step setting as StepperHomeTest. Confirm approximately 30 degrees in
+// that test before use; MODE0/1/2 must be LOW/unconnected for this setting.
+constexpr int MOTOR_FULL_STEPS_PER_REV=200, DRIVER_MICROSTEPS=1;
+constexpr float TURRET_GEAR_RATIO=1.0f;
+constexpr float STEPS_PER_DEGREE=MOTOR_FULL_STEPS_PER_REV*DRIVER_MICROSTEPS*TURRET_GEAR_RATIO/360.0f;
 constexpr float MIN_ANGLE=5, MAX_ANGLE=85;
 constexpr float MIN_RANGE_M=0.10f, MAX_RANGE_M=2.0f;
 constexpr uint32_t AIM_TIMEOUT_MS=3000;
 
-constexpr uint32_t STEP_INTERVAL_US=2500, PULSE_US=5;
-constexpr uint32_t VISION_TIMEOUT_MS=1500, HOMING_TIMEOUT_MS=15000;
+constexpr uint32_t STEP_INTERVAL_US=uint32_t(1000000.0f/(STEPS_PER_DEGREE*5.0f)), PULSE_US=5;
+constexpr uint32_t VISION_TIMEOUT_MS=1500, HOMING_TIMEOUT_MS=30000;
 constexpr uint32_t SHOOT_MS=3000, SETTLE_MS=500, CLEAR_MS=2000;
 
 enum State { WAIT_START, HOMING, SEARCH, CHARACTERIZE, DRIVE,
-             CALCULATE_AIM, SHOOT, FIRE_CHECK, FAULT, ALIGN_BASE, WAIT_RANGE };
+             CALCULATE_AIM, SHOOT, FIRE_CHECK, FAULT, ALIGN_BASE, WAIT_RANGE, HOLD_AIM };
 State state=WAIT_START;
 uint32_t entered=0, lastVision=0, frameId=0, checkFrame=0;
 uint32_t nextStep=0, pulseStarted=0, switchChanged=0, clearSince=0;
 bool pulseHigh=false, homed=false, fire=false, haveVision=false;
+bool stepperEnabled=false, homeReleasing=false;
+long homeTravel=0;
 bool rangeKnown=false;
 bool switchRaw=false, switchStable=false;
 bool startRaw=false, startStable=false, previousStart=false;
@@ -51,10 +68,7 @@ float distanceM=0, confidence=0;
 uint32_t aimRequestId=0, aimRequestedAt=0;
 bool aimPending=false;
 float aimDistanceM=0;
-int flameSamples[FLAME_SAMPLE_COUNT]={};
-int flameIndex=0, flameCount=0, flameTotal=0, flameAverage=0;
-bool infraredFire=false;
-uint32_t lastFlameSample=0, lastFlameReport=0;
+uint32_t lastVisionReport=0;
 bool demoCamera=false, demoFire=false;
 float demoDistanceM=0.8f;
 uint32_t demoLastFrame=0, demoMotionStarted=0;
@@ -64,16 +78,35 @@ uint32_t targetSequence=0, baseUpdatedAt=0, baseReportedAt=0;
 uint32_t alignedSince=0, alignedFrames=0, baseCheckedFrame=0;
 float baseHeadingDeg=0, bearingDeg=0, bearingHeadingDeg=0;
 float mockLeftM=0, mockRightM=0, mockLeftSpeed=0, mockRightSpeed=0;
+bool trackingSession=false, physicalAligned=false, wheelPulseActive=false, wheelWaitAfterPulse=false;
+uint32_t physicalCenteredSince=0, physicalCenteredFrames=0, physicalCheckedFrame=0;
+uint32_t wheelPulseStarted=0, wheelPulseDuration=0, wheelLastStop=0, wheelCommandFrame=0;
+int wheelLeftDuty=0, wheelRightDuty=0, pulseYawSign=0;
 
 float baseErrorDeg() { return bearingDeg-(baseHeadingDeg-bearingHeadingDeg); }
 bool baseAligned() {
+  if(trackingSession) return rangeKnown && haveBearing && physicalAligned && targetVisible() &&
+    millis()-lastVision<TRACK_FRESH_MS && fabsf(bearingDeg)<=BASE_TOLERANCE_DEG;
   return mockRun && rangeKnown && haveBearing && mockAligned && targetVisible() &&
          fabsf(baseErrorDeg())<=BASE_TOLERANCE_DEG;
+}
+
+// SERVICE: coast both wheels. Never writes motor outputs in DEMO_MODE.
+void stopBase() {
+  if(wheelPulseActive) wheelLastStop=millis();
+  wheelPulseActive=false; wheelLeftDuty=wheelRightDuty=0;
+  if(DEMO_MODE) return;
+  digitalWrite(RoverPins::WHEEL_STBY,LOW);
+  analogWrite(RoverPins::LEFT_PWM,0); analogWrite(RoverPins::RIGHT_PWM,0);
+  digitalWrite(RoverPins::LEFT_IN1,LOW); digitalWrite(RoverPins::LEFT_IN2,LOW);
+  digitalWrite(RoverPins::RIGHT_IN1,LOW); digitalWrite(RoverPins::RIGHT_IN2,LOW);
 }
 
 // SERVICE FUNCTION: Turn the water pump on or off.
 void pump(bool on) {
   if(DEMO_MODE) return;
+  if(AIM_ONLY) on=false;
+  if(trackingSession && !baseAligned()) on=false;
   digitalWrite(PUMP_PIN, (on==PUMP_ACTIVE_HIGH)?HIGH:LOW);
 }
 
@@ -82,19 +115,28 @@ void stopMotion() { target=position; }
 
 // SERVICE FUNCTION: Change the state and turn the pump off.
 void transition(State next) {
-  pump(false); stopMotion(); state=next; entered=millis(); aimSet=false; aimPending=false;
+  pump(false); stopMotion(); stopBase(); state=next; entered=millis(); aimSet=false; aimPending=false;
   mockLeftSpeed=mockRightSpeed=0; baseUpdatedAt=millis();
   if(next==ALIGN_BASE) {
     mockAligned=false; alignedFrames=0; alignedSince=0; baseCheckedFrame=frameId;
+    physicalAligned=false; physicalCenteredFrames=0; physicalCenteredSince=0;
+    physicalCheckedFrame=frameId; wheelWaitAfterPulse=true; wheelLastStop=millis();
   }
-  if(next==HOMING) homed=false;
+  if(next==HOMING) {
+    homed=false; homeTravel=0;
+    homeReleasing=digitalRead(HOME_PIN)==LOW;
+    switchRaw=switchStable=homeReleasing; switchChanged=millis();
+  }
   if(next==FIRE_CHECK) { checkFrame=frameId; checkSawFrame=false; clearSince=0; }
-  if(next==FAULT && !DEMO_MODE) digitalWrite(ENABLE_PIN,HIGH);
+  if(next==FAULT && !DEMO_MODE) {
+    digitalWrite(ENABLE_PIN,HIGH); digitalWrite(STEP_PIN,LOW);
+    stepperEnabled=false; pulseHigh=false; homed=false;
+  }
   Serial.printf("STATE,%d\n",int(next));
   if(DEMO_MODE) {
     const char *names[]={"Wait for start","Homing","Search","Characterize","Drive",
                          "Calculate & aim","Shoot","Fire check","Fault","Align base (mock)",
-                         "Wait for valid distance"};
+                         "Wait for valid distance","Hold aim (pump disabled)"};
     Serial.printf("DEMO STATE: %s\n",names[int(next)]);
     if(next==HOMING) Serial.println("DEMO ACTION: motor disabled; press the real home switch.");
     if(next==DRIVE) Serial.println("DEMO ACTION: driving is not implemented.");
@@ -105,7 +147,7 @@ void transition(State next) {
 
 // EVENT CHECKER: Read the start button and filter out bouncing.
 void checkStartButton() {
-  bool pressed=digitalRead(START_PIN)==LOW;
+  bool pressed=digitalRead(START_PIN)==LOW || digitalRead(RoverPins::HOME_REQUEST)==LOW;
   if(pressed!=startRaw) { startRaw=pressed; startChanged=millis(); }
   if(millis()-startChanged>=30) startStable=startRaw;
 }
@@ -125,29 +167,62 @@ void checkLimitSwitch() {
 // EVENT CHECKER: Read a camera message or a start/stop command.
 void acceptLine(char *line) {
   if(!strcmp(line,"CAPS")) {
-    Serial.println("CAPS,FIRE,AIM_REQUEST,AIM_RESULT,AIM_ERROR,STOP,ELEVATION_ONLY,RANGE_WAIT_V1");
+    Serial.println("CAPS,FIRE,AIM_REQUEST,AIM_RESULT,AIM_ERROR,STOP,RANGE_WAIT_V1");
+    if(AIM_ONLY || DEMO_MODE) Serial.println("CAPS,SAFE_AIM_V1");
+    Serial.println("CAPS,BASE_ALIGN_V1,TRACK,TRACK_START");
     if(DEMO_MODE) Serial.println("CAPS,MOCK_BASE_V1,TARGET,MOCK_START");
     return;
   }
+  if(!strcmp(line,"TRACK_START")) {
+    if(state!=WAIT_START || mockRun) { Serial.println("ERR,TRACK_START,NOT_ALLOWED"); return; }
+    trackingSession=true; haveBearing=physicalAligned=false; targetSequence=0;
+    haveVision=fire=rangeKnown=false; stopBase();
+    Serial.println("TRACK_READY,BASE_ALIGN_V1"); return; // does not start/home
+  }
   if(!strcmp(line,"MOCK_START")) {
-    if(!DEMO_MODE || state!=WAIT_START) {
+    if(!DEMO_MODE || state!=WAIT_START || trackingSession) {
       Serial.println("ERR,MOCK_START,NOT_ALLOWED"); return;
     }
     mockRun=true; demoCamera=false; homed=true; position=target=0;
     haveBearing=haveVision=fire=mockAligned=rangeKnown=false; targetSequence=0;
     baseHeadingDeg=mockLeftM=mockRightM=0;
     Serial.println("MOCK_READY,80MM_WHEELS,TRACK_200MM_EXAMPLE,COUNTS_360_EXAMPLE");
-    Serial.println("MOCK: homing and infrared simulated; all actuator GPIO disabled");
+    Serial.println("MOCK: homing simulated; camera-only fire confirmation; all actuator GPIO disabled");
     transition(SEARCH); return;
   }
   if(!strcmp(line,"RANGE_UNKNOWN")) {
     // Fire is present, but distance is invalid. Do not reuse old range or
     // interpret this as a clear-fire frame. Normal start/homing/FAULT stay latched.
     demoCamera=false; fire=true; rangeKnown=false; distanceM=0;
-    haveBearing=mockAligned=false;
+    haveBearing=mockAligned=physicalAligned=false;
+    physicalCenteredFrames=0; stopBase();
     haveVision=true; lastVision=millis(); ++frameId;
     if(state!=WAIT_START && state!=HOMING && state!=FAULT && state!=WAIT_RANGE)
       transition(WAIT_RANGE); // Pump off, stop motion, cancel pending aim.
+    return;
+  }
+  if(!strncmp(line,"TRACK,",6)) {
+    if(!trackingSession || mockRun) { Serial.println("ERR,TRACK,SESSION_REQUIRED"); return; }
+    unsigned long sequence=0; int detected=-1, used=0;
+    float d=0,c=0,yaw=0;
+    if(sscanf(line,"TRACK,%lu,%d,%f,%f,%f%n",&sequence,&detected,&d,&c,&yaw,&used)!=5 ||
+       line[used] || sequence==0 || sequence<=targetSequence || (detected!=0 && detected!=1) ||
+       !isfinite(d) || !isfinite(c) || !isfinite(yaw) || fabsf(yaw)>180 || c<0 || c>1 ||
+       (detected && (d<=0 || c<=0.40f))) {
+      Serial.println("ERR,TRACK,INVALID_OR_OLD"); return;
+    }
+    // A gap must break settling even if the newly arrived frame is centred.
+    if(!haveVision || millis()-lastVision>=TRACK_FRESH_MS) {
+      physicalAligned=false; physicalCenteredFrames=0;
+    }
+    targetSequence=sequence; fire=detected; rangeKnown=detected;
+    distanceM=d; confidence=c; bearingDeg=yaw;
+    haveVision=true; haveBearing=detected; lastVision=millis(); ++frameId;
+    if(!fire || fabsf(yaw)>BASE_TOLERANCE_DEG) {
+      physicalAligned=false; physicalCenteredFrames=0;
+    }
+    if(!fire || fabsf(yaw)<=BASE_TOLERANCE_DEG ||
+       (wheelPulseActive && (yaw>0?1:-1)!=pulseYawSign)) stopBase();
     return;
   }
   if(!strncmp(line,"TARGET,",7)) {
@@ -194,7 +269,13 @@ void acceptLine(char *line) {
   }
   unsigned long replyId=0; float angle=0; int used=0;
   if(sscanf(line,"AIM_ERROR,%lu%n",&replyId,&used)==1 && !line[used]) {
-    if(state==CALCULATE_AIM && aimPending && replyId==aimRequestId) transition(FAULT);
+    if(state==CALCULATE_AIM && aimPending && replyId==aimRequestId) {
+      if(trackingSession && !targetVisible()) transition(SEARCH);
+      else if(trackingSession && !rangeKnown) transition(WAIT_RANGE);
+      else if(trackingSession && !baseAligned()) transition(ALIGN_BASE);
+      else if(trackingSession && fabsf(distanceM-aimDistanceM)>0.05f) transition(CHARACTERIZE);
+      else transition(FAULT);
+    }
     return;
   }
   used=0;
@@ -202,7 +283,7 @@ void acceptLine(char *line) {
     if(state!=CALCULATE_AIM || !aimPending || replyId!=aimRequestId) return;
     if(millis()-aimRequestedAt>=AIM_TIMEOUT_MS || !isfinite(angle) ||
        angle<MIN_ANGLE || angle>MAX_ANGLE) { transition(FAULT); return; }
-    if(!targetVisible() || !targetInRange() || !flameConfirmed() ||
+    if(!targetVisible() || !targetInRange() || ((mockRun || trackingSession) && !baseAligned()) ||
        fabsf(distanceM-aimDistanceM)>0.05f) { transition(CHARACTERIZE); return; }
     aimPending=false; aimAt(angle); aimSet=true;
     return;
@@ -210,6 +291,7 @@ void acceptLine(char *line) {
   int detected=-1, consumed=0; float d=0,c=0;
   if(sscanf(line,"FIRE,%d,%f,%f%n",&detected,&d,&c,&consumed)!=3 || line[consumed]) return;
   if(mockRun) { Serial.println("ERR,FIRE,USE_TARGET_IN_MOCK"); return; }
+  if(trackingSession) { Serial.println("ERR,FIRE,USE_TRACK"); return; }
   if((detected!=0 && detected!=1) || !isfinite(d) || !isfinite(c) || c<0 || c>1) return;
   if(detected && (d<=0 || c<=0.40f)) return;
   demoCamera=false;
@@ -250,46 +332,11 @@ bool targetVisible() { return visionFresh() && fire; }
 // EVENT CHECKER: Check if the fire is within shooting range.
 bool targetInRange() { return rangeKnown && distanceM>=MIN_RANGE_M && distanceM<=MAX_RANGE_M; }
 
-// SERVICE FUNCTION: Read and average the analog flame sensor without waiting.
-void serviceFlameSensor() {
-  if(mockRun && DEMO_MODE) { infraredFire=fire; return; }
-  uint32_t now=millis();
-  if(now-lastFlameSample<FLAME_SAMPLE_MS) return;
-  lastFlameSample=now;
-  flameTotal-=flameSamples[flameIndex];
-  flameSamples[flameIndex]=analogRead(FLAME_PIN);
-  flameTotal+=flameSamples[flameIndex];
-  flameIndex=(flameIndex+1)%FLAME_SAMPLE_COUNT;
-  if(flameCount<FLAME_SAMPLE_COUNT) ++flameCount;
-  flameAverage=flameTotal/flameCount;
-  if(FLAME_HIGH_MEANS_FIRE) {
-    if(flameAverage>=FLAME_ON_THRESHOLD) infraredFire=true;
-    else if(flameAverage<=FLAME_OFF_THRESHOLD) infraredFire=false;
-  } else {
-    if(flameAverage<=FLAME_ON_THRESHOLD) infraredFire=true;
-    else if(flameAverage>=FLAME_OFF_THRESHOLD) infraredFire=false;
-  }
-}
-
-// EVENT CHECKER: Check if the flame sensor is calibrated and has recent readings.
-bool flameSensorReady() {
-  if(mockRun && DEMO_MODE) return true;
-  bool thresholdsValid=FLAME_ON_THRESHOLD>=0 && FLAME_ON_THRESHOLD<=4095 &&
-    FLAME_OFF_THRESHOLD>=0 && FLAME_OFF_THRESHOLD<=4095 &&
-    (FLAME_HIGH_MEANS_FIRE ? FLAME_ON_THRESHOLD>FLAME_OFF_THRESHOLD :
-                            FLAME_ON_THRESHOLD<FLAME_OFF_THRESHOLD);
-  return FLAME_CALIBRATED && thresholdsValid && flameCount==FLAME_SAMPLE_COUNT &&
-    millis()-lastFlameSample<FLAME_TIMEOUT_MS;
-}
-
-// EVENT CHECKER: Check if the infrared reading supports the camera detection.
-bool flameConfirmed() { return flameSensorReady() && infraredFire; }
-
-// SERVICE FUNCTION: Print analog readings so the flame threshold can be calibrated.
-void reportFlameSensor() {
-  if(millis()-lastFlameReport<500) return;
-  lastFlameReport=millis();
-  Serial.printf("FLAME,%d,%d,%d\n",flameAverage,int(flameSensorReady()),int(flameConfirmed()));
+// SERVICE FUNCTION: Report camera detection/range/freshness; no analog sensor remains.
+void reportVision() {
+  if(millis()-lastVisionReport<500) return;
+  lastVisionReport=millis();
+  Serial.printf("VISION,%d,%d,%d\n",int(fire),int(rangeKnown),int(visionFresh()));
 }
 
 // EVENT CHECKER: Check if all requested motor steps are finished.
@@ -312,22 +359,38 @@ void serviceStepper() {
     return;
   }
   bool home=state==HOMING;
-  if(home && switchRaw) return;
-  if(!home && (!homed || position==target || state==FAULT)) return;
+  if(home && homeReleasing && !switchRaw && !switchStable) {
+    homeReleasing=false; homeTravel=0;
+  }
+  bool moving=home? (homeReleasing || !switchRaw):
+                       (homed && position!=target && state!=FAULT);
+  if(!moving) {
+    digitalWrite(ENABLE_PIN,HIGH); stepperEnabled=false;
+    return;
+  }
+  if(home && homeTravel>=lroundf((homeReleasing?8.0f:100.0f)*STEPS_PER_DEGREE)) {
+    Serial.println("ERR,HOME_TRAVEL_OR_SWITCH"); transition(FAULT); return;
+  }
+  if(!stepperEnabled) {
+    digitalWrite(ENABLE_PIN,LOW); stepperEnabled=true;
+    nextStep=now+2000; return; // driver wake before the first pulse
+  }
   if(int32_t(now-nextStep)<0) return;
-  bool towardHome=home || target<position;
+  bool towardHome=home? !homeReleasing:target<position;
 
   if(!home && towardHome && switchRaw) { transition(FAULT); return; }
   digitalWrite(DIR_PIN,(towardHome==HOME_DIR_HIGH)?HIGH:LOW);
   delayMicroseconds(3);
   digitalWrite(STEP_PIN,HIGH); pulseHigh=true; pulseStarted=micros();
   nextStep=pulseStarted+STEP_INTERVAL_US;
-  if(!home) position+=towardHome?-1:1;
+  if(home) ++homeTravel;
+  else position+=towardHome?-1:1;
 }
 
 // SERVICE FUNCTION: Set the angle the nozzle should point to.
 void aimAt(float angle) {
   target=lroundf((90.0f-angle)*STEPS_PER_DEGREE);
+  Serial.printf("AIM_TARGET,%.4f,%ld_STEPS_FROM_90_DEG_HOME\n",angle,target);
   if(DEMO_MODE) {
     demoMotionStarted=millis();
     Serial.printf("DEMO ACTION: simulate nozzle aiming to %.1f degrees for 1 second.\n",angle);
@@ -347,6 +410,53 @@ bool calculateAngle(float range,float &degrees) {
 // SERVICE FUNCTION: Leave driving blank until the drive system is added.
 void serviceDrive() {   }
 
+// SERVICE: visual-servo single-wheel turns. No forward approach or odometry.
+void servicePhysicalBase() {
+  if(!trackingSession || mockRun) return;
+  uint32_t now=millis();
+  bool fresh=targetVisible() && rangeKnown && haveBearing && now-lastVision<TRACK_FRESH_MS;
+  if(!fresh) { physicalAligned=false; physicalCenteredFrames=0; stopBase(); return; }
+  if(state!=ALIGN_BASE) { stopBase(); return; }
+  float error=bearingDeg;
+  if(wheelPulseActive && now-wheelPulseStarted>=wheelPulseDuration) stopBase();
+  if(fabsf(error)<=BASE_TOLERANCE_DEG) {
+    stopBase();
+    if(frameId!=physicalCheckedFrame) {
+      if(physicalCenteredFrames==0) physicalCenteredSince=now;
+      ++physicalCenteredFrames;
+      if(physicalCenteredFrames>=3 && now-physicalCenteredSince>=TURN_SETTLE_MS)
+        physicalAligned=true;
+    }
+    physicalCheckedFrame=frameId; return;
+  }
+  physicalAligned=false; physicalCenteredFrames=0; physicalCheckedFrame=frameId;
+  if(wheelPulseActive || frameId==wheelCommandFrame) return;
+  // One bounded pulse per new observation, then wait for an observation received
+  // after the coast/settle interval. Never repeatedly pulse from one stale image.
+  if(wheelWaitAfterPulse && (now-wheelLastStop<TURN_PAUSE_MS ||
+      int32_t(lastVision-wheelLastStop)<int32_t(TURN_PAUSE_MS))) return;
+  int duty=int(fminf(TURN_MAX_PWM,TURN_MIN_PWM+0.7f*fabsf(error)));
+  pulseYawSign=error>0?1:-1;
+  BaseDemand demand=baseDemand(error>0?BaseMotion::Left:BaseMotion::Right,duty);
+  wheelLeftDuty=demand.left*RoverPins::LEFT_FORWARD_SIGN;
+  wheelRightDuty=demand.right*RoverPins::RIGHT_FORWARD_SIGN;
+  wheelPulseDuration=uint32_t(fmaxf(30,fminf(80,3*fabsf(error))));
+  wheelPulseStarted=now; wheelPulseActive=true; wheelWaitAfterPulse=true; wheelCommandFrame=frameId;
+  if(!DEMO_MODE) {
+    digitalWrite(RoverPins::WHEEL_STBY,LOW);
+    digitalWrite(RoverPins::LEFT_IN1,wheelLeftDuty>0?HIGH:LOW);
+    digitalWrite(RoverPins::LEFT_IN2,wheelLeftDuty<0?HIGH:LOW);
+    digitalWrite(RoverPins::RIGHT_IN1,wheelRightDuty>0?HIGH:LOW);
+    digitalWrite(RoverPins::RIGHT_IN2,wheelRightDuty<0?HIGH:LOW);
+    // Both inputs LOW and PWM HIGH leave the unused channel unpowered/coasting.
+    analogWrite(RoverPins::LEFT_PWM,wheelLeftDuty?abs(wheelLeftDuty):255);
+    analogWrite(RoverPins::RIGHT_PWM,wheelRightDuty?abs(wheelRightDuty):255);
+    digitalWrite(RoverPins::WHEEL_STBY,HIGH);
+  }
+  Serial.printf("BASE_TURN,%.3f,%d,%d,%lu_MS\n",error,wheelLeftDuty,wheelRightDuty,
+                (unsigned long)wheelPulseDuration);
+}
+
 // SERVICE FUNCTION: Differential-base simulation; never writes wheel GPIOs.
 void serviceMockBase() {
   if(!DEMO_MODE || !mockRun) return;
@@ -361,9 +471,15 @@ void serviceMockBase() {
       float delta=rate*dt;
       if(fabsf(delta)>fabsf(error)) delta=error;
       baseHeadingDeg+=delta;
-      float rightTravel=delta*(PI/180.0f)*MOCK_TRACK_WIDTH_M/2.0f;
-      mockLeftM-=rightTravel; mockRightM+=rightTravel;
-      if(dt>0) { mockLeftSpeed=-rightTravel/dt; mockRightSpeed=rightTravel/dt; }
+      // Ideal arc about the idle wheel; real coasting/slip needs camera feedback.
+      float travel=fabsf(delta)*(PI/180.0f)*MOCK_TRACK_WIDTH_M;
+      if(delta>0) {
+        mockRightM+=travel;
+        if(dt>0) mockRightSpeed=travel/dt;
+      } else {
+        mockLeftM+=travel;
+        if(dt>0) mockLeftSpeed=travel/dt;
+      }
     } else if(frameId!=baseCheckedFrame) {
       if(alignedFrames==0) alignedSince=now;
       ++alignedFrames;
@@ -392,7 +508,7 @@ void serviceStateMachine() {
       break;
     case HOMING:
 
-      if(switchStable) {
+      if(switchRaw && switchStable && !homeReleasing) {
         position=target=0; homed=true;
         transition(SEARCH);
         aimAt(MAX_ANGLE);
@@ -410,8 +526,8 @@ void serviceStateMachine() {
 
       if(!targetVisible()) transition(SEARCH);
       else if(!rangeKnown) transition(WAIT_RANGE);
-      else if(mockRun && !baseAligned()) transition(ALIGN_BASE);
-      else if(flameConfirmed()) transition(targetInRange()?CALCULATE_AIM:DRIVE);
+      else if((mockRun || trackingSession) && !baseAligned()) transition(ALIGN_BASE);
+      else transition(targetInRange()?CALCULATE_AIM:DRIVE);
       break;
     case WAIT_RANGE:
       // Stay idle even if camera data goes stale. Only a fresh, valid range can
@@ -435,42 +551,52 @@ void serviceStateMachine() {
 
       if(!targetVisible()) { transition(SEARCH); break; }
       if(!rangeKnown) { transition(WAIT_RANGE); break; }
-      if(mockRun && !baseAligned()) { transition(ALIGN_BASE); break; }
-      if(!flameConfirmed()) { transition(CHARACTERIZE); break; }
+      if((mockRun || trackingSession) && !baseAligned()) { transition(ALIGN_BASE); break; }
       if(!targetInRange()) { transition(DRIVE); break; }
       if((!DEMO_MODE || mockRun) && (aimPending || aimSet) && fabsf(distanceM-aimDistanceM)>0.05f) {
         transition(CHARACTERIZE); break;
       }
       if(!aimSet && !aimPending) {
-        if(DEMO_MODE && !mockRun) {
+        if(DEMO_MODE && !mockRun && !AIM_ONLY) {
           float angle;
           if(!calculateAngle(distanceM,angle)) { transition(FAULT); break; }
           aimAt(angle); aimSet=true;
         } else {
-          if(!CALIBRATED && !mockRun) { transition(FAULT); break; }
+          if(!CALIBRATED && !mockRun && !AIM_ONLY) { transition(FAULT); break; }
           ++aimRequestId; aimDistanceM=distanceM; aimRequestedAt=millis(); aimPending=true;
           Serial.printf("AIM_REQUEST,%lu,%.4f,%.2f,%.2f\n",
                         (unsigned long)aimRequestId,aimDistanceM,MIN_ANGLE,MAX_ANGLE);
         }
       }
       if(aimPending && millis()-aimRequestedAt>=AIM_TIMEOUT_MS) { transition(FAULT); break; }
-      if(aimSet && motionDone()) { transition(SHOOT); pump(true); }
+      if(aimSet && motionDone()) {
+        // Explicit motor-free mock sessions retain the full simulated shot test.
+        if(AIM_ONLY && !mockRun) {
+          transition(HOLD_AIM); Serial.println("AIM_COMPLETE,PUMP_DISABLED");
+        } else { transition(SHOOT); pump(true); }
+      }
+      break;
+    case HOLD_AIM:
+      pump(false);
+      if(startButtonPressed()) { transition(HOMING); break; }
+      if(!targetVisible()) transition(SEARCH);
+      else if(!rangeKnown) transition(WAIT_RANGE);
+      else if(trackingSession && !baseAligned()) transition(ALIGN_BASE);
+      else if(fabsf(distanceM-aimDistanceM)>0.05f) transition(CHARACTERIZE);
       break;
     case SHOOT:
 
-      if(!visionFresh() || !fire || !targetInRange() || (mockRun && !baseAligned())) transition(FIRE_CHECK);
+      if(!visionFresh() || !fire || !targetInRange() || ((mockRun || trackingSession) && !baseAligned())) transition(FIRE_CHECK);
       else if(elapsed(SHOOT_MS)) transition(FIRE_CHECK);
       break;
     case FIRE_CHECK:
 
-      if(!visionFresh() || !flameSensorReady()) { transition(FAULT); break; }
+      if(!visionFresh()) { transition(FAULT); break; }
       if(!elapsed(SETTLE_MS)) { checkFrame=frameId; break; }
-      if(infraredFire) { checkSawFrame=false; clearSince=0; }
 
       if(frameId!=checkFrame) {
         checkFrame=frameId;
         if(fire) { transition(CHARACTERIZE); break; }
-        if(infraredFire) break;
         if(!checkSawFrame) { checkSawFrame=true; clearSince=millis(); }
         if(millis()-clearSince>=CLEAR_MS) transition(SEARCH);
       }
@@ -483,35 +609,54 @@ void serviceStateMachine() {
 
 // SERVICE FUNCTION: Set up the pins and serial connection when the ESP32 starts.
 void setup() {
+  if(!DEMO_MODE) {
+    // Disable before Serial/delay. External EN pull-up still covers reset time.
+    pinMode(ENABLE_PIN,INPUT_PULLUP);
+    digitalWrite(ENABLE_PIN,HIGH); pinMode(ENABLE_PIN,OUTPUT);
+    digitalWrite(ENABLE_PIN,HIGH);
+    digitalWrite(RoverPins::WHEEL_STBY,LOW); pinMode(RoverPins::WHEEL_STBY,OUTPUT);
+    digitalWrite(PUMP_PIN,LOW); pinMode(PUMP_PIN,OUTPUT);
+  }
   Serial.begin(115200);
   delay(1000);
   Serial.println("BOOT CHECK 1: setup started"); Serial.flush();
   if(!DEMO_MODE) {
+    // Configure base outputs in standby. TRACK_START still requires Pi opt-in.
+    digitalWrite(RoverPins::WHEEL_STBY,LOW); pinMode(RoverPins::WHEEL_STBY,OUTPUT);
+    const int wheelPins[]={RoverPins::LEFT_IN1,RoverPins::LEFT_IN2,RoverPins::LEFT_PWM,
+                          RoverPins::RIGHT_IN1,RoverPins::RIGHT_IN2,RoverPins::RIGHT_PWM};
+    for(int pin:wheelPins) { digitalWrite(pin,LOW); pinMode(pin,OUTPUT); }
+    stopBase();
     pinMode(PUMP_PIN,OUTPUT); pump(false);
     pinMode(STEP_PIN,OUTPUT); digitalWrite(STEP_PIN,LOW);
     pinMode(DIR_PIN,OUTPUT); pinMode(ENABLE_PIN,OUTPUT);
-    digitalWrite(ENABLE_PIN,LOW);
+    digitalWrite(ENABLE_PIN,HIGH); // WAIT_START never energizes the stepper
   }
-  Serial.println("BOOT CHECK 2: actuator setup skipped in demo"); Serial.flush();
+  Serial.println(DEMO_MODE?"BOOT CHECK 2: actuator setup skipped in demo":
+                          "BOOT CHECK 2: PASTED pins; wheel/pump OFF; stepper disabled"); Serial.flush();
   pinMode(HOME_PIN,INPUT_PULLUP);
   Serial.println("BOOT CHECK 3: home input ready"); Serial.flush();
   pinMode(START_PIN,INPUT_PULLUP);
+  pinMode(RoverPins::HOME_REQUEST,INPUT_PULLUP);
   Serial.println("BOOT CHECK 4: start input ready"); Serial.flush();
-  pinMode(FLAME_PIN,INPUT); analogReadResolution(12);
-  Serial.println("BOOT CHECK 5: analog input ready"); Serial.flush();
-  startRaw=startStable=previousStart=(digitalRead(START_PIN)==LOW);
+  Serial.println("BOOT CHECK 5: camera-only detection; no analog flame input"); Serial.flush();
+  startRaw=startStable=previousStart=(digitalRead(START_PIN)==LOW || digitalRead(RoverPins::HOME_REQUEST)==LOW);
   releasedBeforeStart=!startRaw; startChanged=millis();
   entered=millis();
   if(DEMO_MODE) {
-    Serial.println("DEMO MODE - actuator outputs disabled. Real flame calibration still required.");
+    Serial.println("DEMO MODE - actuator outputs disabled. Fire confirmation uses Pi vision.");
     Serial.println("DEMO COMMANDS: SIM_NEAR, SIM_FAR, SIM_CLEAR, SIM_OFF, STOP");
     Serial.println("DEMO STATE: Wait for start");
+  }
+  else {
+    Serial.printf("PHYSICAL AIM TEST; START14/HOME20 LIMIT22 STEP27 DIR33 EN32; MICROSTEPS_%d\n",DRIVER_MICROSTEPS);
+    Serial.println("Pump blocked by AIM_ONLY. Stepper releases between moves; do not move turret by hand after homing.");
   }
   Serial.println("WAIT_START: open the start switch, then close it to start.");
 }
 
 // SERVICE FUNCTION: Keep checking inputs and running the state machine and motor.
 void loop() {
-  serviceFlameSensor(); checkSerial(); serviceDemoCamera(); checkStartButton(); checkLimitSwitch(); serviceStateMachine(); serviceMockBase(); serviceStepper(); reportFlameSensor();
+  servicePhysicalBase(); checkSerial(); serviceDemoCamera(); checkStartButton(); checkLimitSwitch(); serviceStateMachine(); serviceMockBase(); servicePhysicalBase(); serviceStepper(); reportVision();
   delay(1);
 }
