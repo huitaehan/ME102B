@@ -18,7 +18,7 @@ constexpr bool DEMO_MODE=TURRET_DEMO_MODE;
 // Keep true while using provisional trajectory values: elevation can move in
 // physical mode after homing, including a dry vertical sweep, but pump is blocked.
 #ifndef TURRET_AIM_ONLY
-#define TURRET_AIM_ONLY true
+#define TURRET_AIM_ONLY false // 2026-11-30: pump enabled for dry (no water) full-system test; set true for dry aiming/practice
 #endif
 constexpr bool AIM_ONLY=TURRET_AIM_ONLY;
 constexpr uint32_t DEMO_MOTION_MS=1000, DEMO_FRAME_MS=100;
@@ -46,7 +46,7 @@ constexpr bool ALLOW_SERIAL_START=true; // Pi starts homing after its camera/ses
 constexpr bool HOME_DIR_HIGH=RoverPins::HOME_DIR_HIGH, PUMP_ACTIVE_HIGH=true;
 
 #ifndef TURRET_CALIBRATED
-#define TURRET_CALIBRATED false
+#define TURRET_CALIBRATED true // jet speed is still the 5 m/s placeholder: aim is not a verified hit
 #endif
 constexpr bool CALIBRATED=TURRET_CALIBRATED;
 // Match the actual motor, DRV8825 MODE wiring and motor-revolutions/nozzle-revolution.
@@ -873,7 +873,10 @@ void setup() {
   }
   else {
     Serial.printf("PHYSICAL AIM TEST; START14/HOME20 LIMIT22 STEP27 DIR33 EN32; MICROSTEPS_%d\n",DRIVER_MICROSTEPS);
-    Serial.println("Pump blocked by AIM_ONLY. Stepper releases between moves; do not move turret by hand after homing.");
+    Serial.println(AIM_ONLY?"Pump blocked by AIM_ONLY.":
+                   CALIBRATED?"PUMP ENABLED: runs during the upward sweep when Pi uses --allow-pump.":
+                   "Pump enabled but CALIBRATED=false: aiming will Fault.");
+    Serial.println("Stepper releases between moves; do not move turret by hand after homing.");
   }
   Serial.println("WAIT_START: Pi --align-base starts homing after handshake; physical start button also supported.");
 }

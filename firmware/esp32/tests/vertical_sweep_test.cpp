@@ -3,6 +3,9 @@
 #ifdef TEST_WET_SWEEP
 #define TURRET_AIM_ONLY false
 #define TURRET_CALIBRATED true
+#else
+#define TURRET_AIM_ONLY true // dry path, independent of the sketch's current default
+#define TURRET_CALIBRATED false
 #endif
 #include "Arduino.h"
 #include <assert.h>

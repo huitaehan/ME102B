@@ -1,5 +1,7 @@
 // Host-only I/O model. This test cannot operate actual hardware.
 #define TURRET_DEMO_MODE false
+#define TURRET_AIM_ONLY true // dry path, independent of the sketch's current default
+#define TURRET_CALIBRATED false
 #include "Arduino.h"
 #include <assert.h>
 bool targetVisible();

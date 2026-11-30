@@ -1,5 +1,7 @@
 // Fake I/O only: no physical motors are connected to this test.
 #define TURRET_DEMO_MODE false
+#define TURRET_AIM_ONLY true // dry path, independent of the sketch's current default
+#define TURRET_CALIBRATED false
 #include "Arduino.h"
 #include <assert.h>
 #include <string.h>
