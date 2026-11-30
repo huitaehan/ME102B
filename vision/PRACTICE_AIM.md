@@ -5,7 +5,7 @@
 From laptop PowerShell in C:\Users\Huitae\ME102B:
 
 ```powershell
-git add -- practice_aim.py vision/fire_serial_bridge.py vision/turret_angle_calculator.py vision/turret_angle_config.json vision/PRACTICE_AIM.md vision/test_mock_protocol.py vision/test_realsense_backend.py firmware/esp32/FireTurret firmware/esp32/tests/practice_aim_test.cpp
+git add -- practice_aim.py "Calcs and Shooting/Shooting Calculations.py" vision/fire_serial_bridge.py vision/turret_angle_calculator.py vision/turret_angle_config.json vision/PRACTICE_AIM.md vision/VERTICAL_SWEEP.md vision/test_mock_protocol.py vision/test_realsense_backend.py vision/test_vertical_sweep.py firmware/esp32/FireTurret firmware/esp32/tests/practice_aim_test.cpp firmware/esp32/tests/vertical_sweep_test.cpp firmware/esp32/tests/vertical_sweep_wet_test.cpp
 git commit -m "Add live elevation-only aiming practice"
 git push origin huitae
 ```
@@ -47,8 +47,13 @@ itself. It is also available as `main.py --practice-aim` with the same arguments
 
 Expect PRACTICE_READY,WHEELS_OFF,PUMP_OFF, then automatic homing, a move down to
 forward horizontal (about 18 seconds at the current full-step settings), detection
-with valid depth, AIM_REQUEST, AIM_RESULT, AIM_TARGET and
-AIM_COMPLETE,PUMP_DISABLED (state 11). There should be no BASE_TURN commands.
+with valid depth, AIM_REQUEST, AIM_SWEEP_RESULT, lower-angle positioning and
+SWEEP_BEGIN,VERTICAL_ONLY,DRY_PUMP_OFF. NEMA sweeps upward with the pump off,
+then prints SWEEP_COMPLETE,PUMP_DISABLED and AIM_COMPLETE,PUMP_DISABLED (state 11).
+There should be no BASE_TURN commands. Default coverage is +/-5 degrees around
+the calculated angle at 5 degrees/second, clipped to the mechanical limits.
+Use --point-aim-only if a single-elevation test is desired. Full details are in
+VERTICAL_SWEEP.md. The same planner is used by the normal aligned rover mode.
 Moving the target far enough in range causes recalculation. Lost/invalid depth
 pauses aiming. Homing faults and STOP still disable the stepper.
 

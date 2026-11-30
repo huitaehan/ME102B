@@ -48,6 +48,8 @@ class TurretCalibration:
     min_elevation_deg: float | None = None
     max_elevation_deg: float | None = None
     target_height_tolerance_m: float = 0.01  # provisional +/-1cm at the target
+    sweep_half_span_deg: float = 5.0  # provisional coverage around calculated aim
+    sweep_pitch_rate_deg_s: float = 5.0
 
     def checked_values(self):
         values = asdict(self)
@@ -65,6 +67,10 @@ class TurretCalibration:
             raise ValueError('Nozzle length must be nonnegative and measured jet speed positive')
         if values['target_height_tolerance_m'] < 0:
             raise ValueError('Target height tolerance must be nonnegative')
+        if not 0 < values['sweep_half_span_deg'] <= 10:
+            raise ValueError('Sweep half span must be positive and at most 10 degrees')
+        if not 1 <= values['sweep_pitch_rate_deg_s'] <= 10:
+            raise ValueError('Sweep pitch rate must be between 1 and 10 degrees/second')
         if not -90 < values['min_elevation_deg'] < values['max_elevation_deg'] < 90:
             raise ValueError('Elevation limits must increase and lie strictly between -90 and 90 degrees')
         return values

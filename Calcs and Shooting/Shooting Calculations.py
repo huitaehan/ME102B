@@ -11,6 +11,21 @@ import math
 MIN_HALF_SWEEP = 2.0
 MAX_LEGS = 30
 
+
+def vertical_sweep_plan(beta_start, beta_end, pitch_rate):
+    """One upward elevation pass; no yaw commands or horizontal wheel motion.
+
+    The controller positions at beta_start with pump off, then moves to beta_end
+    at pitch_rate degrees/second during the shooting phase.
+    """
+    if not all(math.isfinite(v) for v in (beta_start, beta_end, pitch_rate)):
+        raise ValueError('Sweep angles and rate must be finite')
+    if not -90 < beta_start < beta_end < 90 or pitch_rate <= 0:
+        raise ValueError('Sweep requires increasing elevations and positive pitch rate')
+    return dict(start_deg=beta_start, end_deg=beta_end,
+                pitch_rate_deg_s=pitch_rate,
+                duration_ms=round((beta_end-beta_start)/pitch_rate*1000))
+
 def serpentine_commands(fire_width_m, distance_m, beta_start, beta_end, yaw_rate, pitch_rate, margin=1.15):
     if fire_width_m <= 0 or distance_m <= 0 or yaw_rate <= 0 or pitch_rate <= 0:
         raise ValueError("width, distance and both rates must be positive")

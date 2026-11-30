@@ -276,6 +276,12 @@ For the connected AI Camera + D435i on Pi:
 For live homing/depth/elevation practice without wheel rotation, use
 [`practice_aim.py`](practice_aim.py) and the [practice instructions](vision/PRACTICE_AIM.md).
 The same FireTurret firmware enforces wheel/pump disable for that explicit session.
+Normal and practice runs with --turret-config now include a
+[vertical-only sweep](vision/VERTICAL_SWEEP.md): pump-off positioning to the
+lower angle, then an upward NEMA pass with wheels stopped. Defaults are +/-5
+degrees around the calculated angle at 5 degrees/second. AIM_ONLY keeps the
+sweep dry; no hardware pump activation has been performed. --point-aim-only
+retains the previous single-angle dry test.
 
 Upload current FireTurret first. Its default `AIM_ONLY=true` blocks pump output
 even in physical mode, uses the Pi angle calculation, and holds at state 11 after

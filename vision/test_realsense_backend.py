@@ -96,7 +96,7 @@ class DepthTests(unittest.TestCase):
 
 
 class BridgeDepthTests(unittest.TestCase):
-    def run_bridge(self, depth, config_path=None, align_base=False, practice_aim=False):
+    def run_bridge(self, depth, config_path=None, align_base=False, practice_aim=False, allow_pump=False):
         sent = []
         stopped = []
         frames = depth if isinstance(depth, list) else [depth]
@@ -125,7 +125,9 @@ class BridgeDepthTests(unittest.TestCase):
             def write(self, message):
                 sent.append(message)
                 if message == b'CAPS\n':
-                    self.pending.append(b'CAPS,FIRE,RANGE_WAIT_V1,SAFE_AIM_V1,BASE_ALIGN_V1,PHYSICAL_START_V1,PRACTICE_AIM_V1\n')
+                    mode=b'CALIBRATED_WET_V1' if allow_pump else b'SAFE_AIM_V1'
+                    self.pending.append(b'CAPS,FIRE,RANGE_WAIT_V1,'+mode+
+                                        b',BASE_ALIGN_V1,PHYSICAL_START_V1,PRACTICE_AIM_V1,VERTICAL_SWEEP_V1\n')
                 if message == b'PRACTICE_AIM_START\n':
                     self.pending.append(b'PRACTICE_READY,WHEELS_OFF,PUMP_OFF\n')
                 if message == b'TRACK_START\n':
@@ -161,6 +163,8 @@ class BridgeDepthTests(unittest.TestCase):
             argv += ['--align-base']
         if practice_aim:
             argv += ['--practice-aim']
+        if allow_pump:
+            argv += ['--allow-pump']
         with (patch.dict(sys.modules, modules),
               patch.object(realsense_backend, 'RealSenseCamera', Camera),
               patch.object(fire_serial_bridge.time, 'sleep'),
@@ -195,7 +199,7 @@ class BridgeDepthTests(unittest.TestCase):
             path = Path(directory) / 'config.json'
             path.write_text(json.dumps(config), encoding='utf-8')
             self.run_bridge(np.ones((480, 640)), path)
-        self.assertIn(b'AIM_RESULT,51,7.3209\n', self.sent)
+        self.assertTrue(any(line.startswith(b'AIM_SWEEP_RESULT,51,7.3209,') for line in self.sent))
         self.assertEqual(self.sent[-1], b'STOP\n')
 
     def test_real_alignment_sends_track_observations_and_preserves_unknown_depth(self):
@@ -211,7 +215,7 @@ class BridgeDepthTests(unittest.TestCase):
         self.assertEqual(self.sent.count(b'START\n'), 1)
         self.assertLess(self.sent.index(b'TRACK_START\n'), self.sent.index(b'START\n'))
         self.assertTrue(any(line.startswith(b'TRACK,1,1,') for line in self.sent))
-        self.assertIn(b'AIM_RESULT,51,7.3209\n', self.sent)
+        self.assertTrue(any(line.startswith(b'AIM_SWEEP_RESULT,51,7.3209,') for line in self.sent))
         self.assertIn(b'RANGE_UNKNOWN\n', self.sent)
         self.assertFalse(any(line.startswith(b'FIRE,') for line in self.sent))
         self.assertFalse(any(line.startswith(b'AIM_RESULT,33,') for line in self.sent))
@@ -229,9 +233,21 @@ class BridgeDepthTests(unittest.TestCase):
         self.assertNotIn(b'TRACK_START\n', self.sent)
         self.assertLess(self.sent.index(b'PRACTICE_AIM_START\n'), self.sent.index(b'START\n'))
         self.assertTrue(any(line.startswith(b'TRACK,1,1,') for line in self.sent))
-        self.assertIn(b'AIM_RESULT,51,7.3209\n', self.sent)
+        self.assertTrue(any(line.startswith(b'AIM_SWEEP_RESULT,51,7.3209,') for line in self.sent))
         self.assertIn(b'RANGE_UNKNOWN\n', self.sent)
         self.assertEqual(self.sent[-1], b'STOP\n')
+
+    def test_explicit_wet_run_requires_wet_capability_and_uses_vertical_plan(self):
+        config=dict(target_height_m=.3,camera_height_m=.2,camera_to_pivot_forward_m=-.1,
+                    camera_to_pivot_left_m=0,camera_to_pivot_up_m=.2,pivot_to_nozzle_exit_m=0,
+                    jet_speed_m_s=5,min_elevation_deg=-30,max_elevation_deg=85)
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/'config.json'
+            path.write_text(json.dumps(config),encoding='utf-8')
+            self.run_bridge(np.ones((480,640)),path,align_base=True,allow_pump=True)
+        self.assertIn(b'TRACK_START\n',self.sent)
+        self.assertTrue(any(line.startswith(b'AIM_SWEEP_RESULT,51,') for line in self.sent))
+        self.assertEqual(self.sent[-1],b'STOP\n')
 
 
 if __name__ == '__main__':

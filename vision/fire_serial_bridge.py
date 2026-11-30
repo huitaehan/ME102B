@@ -18,6 +18,10 @@ SOLVER_PATH = Path(__file__).resolve().parents[1] / 'Calcs and Shooting' / 'Proj
 _spec = importlib.util.spec_from_file_location('projectile_solver', SOLVER_PATH)
 solver = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(solver)
+_sweep_spec = importlib.util.spec_from_file_location(
+    'shooting_planner', SOLVER_PATH.with_name('Shooting Calculations.py'))
+shooting_planner = importlib.util.module_from_spec(_sweep_spec)
+_sweep_spec.loader.exec_module(shooting_planner)
 
 
 def solve_request(line, args, guidance=None):
@@ -62,6 +66,33 @@ def solve_request(line, args, guidance=None):
             raise ValueError('Invalid angle')
         return f'AIM_RESULT,{request_id},{angle:.4f}\n'
     except (ValueError, solver.OutOfRange, OverflowError, ZeroDivisionError):
+        return f'AIM_ERROR,{request_id}\n'
+
+
+def sweep_reply(request, reply, calibration):
+    """Atomic aim + elevation-only sweep, tied to the same request ID/range."""
+    if not reply.startswith('AIM_RESULT,'):
+        return reply
+    request_id = request.split(',')[1]
+    try:
+        _, reply_id, raw_angle = reply.strip().split(',')
+        if reply_id != request_id:
+            raise ValueError('Mismatched sweep request')
+        angle = float(raw_angle)
+        c = calibration.checked_values()
+        _, _, _, raw_min, raw_max = request.strip().split(',')
+        lower = max(float(raw_min), c['min_elevation_deg'])
+        upper = min(float(raw_max), c['max_elevation_deg'])
+        if not math.isfinite(angle) or not lower <= angle <= upper:
+            raise ValueError('Sweep aim is outside travel limits')
+        plan = shooting_planner.vertical_sweep_plan(
+            max(lower, angle-c['sweep_half_span_deg']),
+            min(upper, angle+c['sweep_half_span_deg']), c['sweep_pitch_rate_deg_s'])
+        if plan['duration_ms'] > 15000:
+            raise ValueError('Vertical sweep exceeds 15 seconds')
+        return (f"AIM_SWEEP_RESULT,{request_id},{angle:.4f},{plan['start_deg']:.4f},"
+                f"{plan['end_deg']:.4f},{plan['pitch_rate_deg_s']:.4f}\n")
+    except (ValueError, OverflowError, ZeroDivisionError):
         return f'AIM_ERROR,{request_id}\n'
 
 
@@ -156,10 +187,12 @@ def start_base_tracking(link, timeout=10.0):
     raise RuntimeError('No TRACK_START acknowledgement; reset ESP32 before retrying')
 
 
-def start_physical_session(link, timeout=10.0):
+def start_physical_session(link, timeout=10.0, allow_pump=False):
     """Start homing once, only on firmware explicitly advertising physical start."""
     require_capabilities(link, {'PHYSICAL_START_V1'}, timeout)
-    print('STARTING: homing now; keep clear of turret and wheels. Pump remains disabled in aim-only firmware.', flush=True)
+    print('STARTING: homing now; keep clear of turret and wheels. ' +
+          ('Wet pumping explicitly enabled after alignment/aiming.' if allow_pump else
+           'Pump remains disabled in aim-only firmware.'), flush=True)
     link.write(b'START\n')
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -244,7 +277,14 @@ def main(*, practice_aim=False):
                         help='Opt in to TB6612 single-wheel turn alignment using measured depth and fresh bearing')
     parser.add_argument('--practice-aim', action='store_true', default=practice_aim,
                         help='Live elevation-only practice; firmware must disable wheels and pump')
+    parser.add_argument('--point-aim-only', action='store_true',
+                        help='Disable the default vertical sweep and stop at the calculated angle')
+    parser.add_argument('--allow-pump', action='store_true',
+                        help='Explicit wet run; requires aligned base and calibrated wet firmware')
     args = parser.parse_args()
+    if args.allow_pump and (args.practice_aim or args.mock_base or args.point_aim_only or
+                            not args.align_base or args.turret_config is None):
+        parser.error('--allow-pump requires --align-base, --turret-config and vertical sweep; unavailable in practice/mock')
     if args.practice_aim:
         if args.align_base or args.mock_base or args.wait_for_start:
             parser.error('Practice aiming cannot be combined with align-base, mock-base or wait-for-start')
@@ -263,7 +303,9 @@ def main(*, practice_aim=False):
             parser.error(str(exc))
         args.base_guidance = True
         print('AIM CONFIG: using ' + str(args.turret_config) +
-              '; current settings are provisional. Firmware must keep pump disabled.', flush=True)
+              ('; WET RUN explicitly requested.' if args.allow_pump else
+               '; pump-disabled firmware required.'), flush=True)
+    args.vertical_sweep = args.turret_calibration is not None and not args.point_aim_only and not args.mock_base
     if args.align_base:
         if args.mock_base or args.turret_calibration is None or not (args.dual_depth or args.realsense):
             parser.error('--align-base requires --turret-config and measured --dual-depth/--realsense; omit --mock-base')
@@ -381,7 +423,9 @@ def main(*, practice_aim=False):
         link = serial.Serial(args.port, 115200, timeout=0.1, write_timeout=1)
         time.sleep(2)  # Allow ESP32 USB auto-reset to finish.
         if args.turret_calibration is not None:
-            require_capabilities(link, {'SAFE_AIM_V1'})
+            require_capabilities(link, {'CALIBRATED_WET_V1'} if args.allow_pump else {'SAFE_AIM_V1'})
+        if args.vertical_sweep:
+            require_capabilities(link, {'VERTICAL_SWEEP_V1'})
         if args.mock_base:
             start_mock_session(link, require_range_wait=args.dual_depth or args.realsense)
         elif args.practice_aim:
@@ -391,7 +435,7 @@ def main(*, practice_aim=False):
         elif args.dual_depth or args.realsense:
             require_capabilities(link, {'RANGE_WAIT_V1'})
         if args.start or args.practice_aim or (args.align_base and not args.wait_for_start):
-            start_physical_session(link)
+            start_physical_session(link, allow_pump=args.allow_pump)
         sequence = 0
         track_sequence = 0
         range_ready = True
@@ -483,6 +527,8 @@ def main(*, practice_aim=False):
                 # queued request against its former distance during that wait.
                 reply = solve_request(line, args, guidance) if range_ready else None
                 if reply is not None:
+                    if args.vertical_sweep:
+                        reply = sweep_reply(line, reply, args.turret_calibration)
                     print('Pi -> ' + reply.strip(), flush=True)
                     link.write(reply.encode('ascii'))
     except KeyboardInterrupt:

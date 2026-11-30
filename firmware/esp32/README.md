@@ -262,6 +262,12 @@ are historical references with different pin maps; do not upload them for this t
 FireTurret still defaults to DEMO_MODE=true.
 FireTurret also defaults to AIM_ONLY=true: physical-mode elevation may move after
 homing, but pump output is interlocked off and aiming ends in Hold aim (11).
+With the new VERTICAL_SWEEP_V1 protocol, it prepositions to a lower elevation
+with pump off, then executes an upward NEMA pass in state 6 before Hold aim.
+The default is +/-5 degrees around the solved elevation at 5 degrees/second,
+clipped to -30..85 degrees. Wheels stay stopped throughout the sweep; AIM_ONLY
+and practice mode run it dry. See [vertical sweep integration](../../vision/VERTICAL_SWEEP.md)
+for protocol, configuration and wet-run interlocks.
 Pi --align-base now automatically starts physical homing after its camera and
 tracking setup, using PHYSICAL_START_V1 and an acknowledged START command. The
 removed home-request button is not needed; --wait-for-start restores manual mode.
@@ -481,7 +487,7 @@ shooting. The controller does not persistently identify a particular flame.
 | 3 | Characterize | Fresh fire and valid range advance to aiming or Drive; mock operation first requires base alignment. |
 | 4 | Drive | Pump off; physical drive service remains a placeholder. An in-range observation resumes Characterize. |
 | 5 | Calculate & aim | Request/validate trajectory and move elevation. Invalid calibration, trajectory or reply timeout enters Fault. |
-| 6 | Shoot | Pump on for at most three seconds; target loss, stale data or invalid range stops the shot. |
+| 6 | Shoot | Vertical-only upward sweep, wheels stopped. Pump follows wet/dry interlocks and turns off at endpoint or interruption. Legacy point/mock shots retain the three-second timer. |
 | 7 | Fire check | Pump off; settle 500 ms. Fresh fire returns to Characterize; fresh no-fire frames spanning two seconds return to Search. Stale camera enters Fault. |
 | 8 | Fault | Pump off; stepper disabled. Reset is required. |
 | 9 | Align base | Mock simulation or opt-in real visual turning: bounded single-wheel pulses, fresh bearing, then settle; timeout enters Fault. |

@@ -19,9 +19,9 @@ stateDiagram-v2
     state "10 Wait for valid distance" as Range
     state "11 Hold aim (pump disabled)" as Hold
 
-    Wait --> Home: New start-button press
-    Home --> Search: Home switch / establish 90 deg and back off
-    Home --> Fault: 15-second timeout
+    Wait --> Home: Pi START after handshake or new button press
+    Home --> Search: Limit establishes 90 deg, then park forward horizontal
+    Home --> Fault: 30-second timeout or switch/travel fault
     Search --> Home: New start-button press
     Search --> Characterize: Back-off complete and fresh camera fire
     Characterize --> Align: Tracked target needs horizontal alignment
@@ -33,8 +33,8 @@ stateDiagram-v2
     Characterize --> Search: Fire absent or stale
     Drive --> Characterize: Fresh target now in range
     Drive --> Search: Fire absent or stale
-    Aim --> Shoot: Full-shot mode or motor-free mock and elevation complete
-    Aim --> Hold: AIM_ONLY session and elevation complete
+    Aim --> Shoot: Lower sweep angle reached, or legacy full/mock shot
+    Aim --> Hold: Point-only AIM_ONLY and elevation complete
     Hold --> Characterize: Fresh target range changed
     Hold --> Search: Fire absent or stale
     Hold --> Range: Fire depth unknown
@@ -44,7 +44,10 @@ stateDiagram-v2
     Aim --> Characterize: Range changes during aiming
     Aim --> Drive: Target out of range
     Aim --> Search: Fire absent or stale
-    Shoot --> Check: Three seconds or target lost / pump OFF
+    Shoot --> Check: Wet sweep endpoint or legacy shot complete / pump OFF
+    Shoot --> Hold: Dry vertical sweep endpoint / pump OFF
+    Shoot --> Align: Wet/real aligned session loses alignment / pump OFF
+    Shoot --> Search: Vertical sweep loses target / pump OFF
     Check --> Characterize: Fresh fire after 500 ms settling
     Check --> Search: Fresh no-fire frames span two seconds
     Check --> Fault: Camera stale

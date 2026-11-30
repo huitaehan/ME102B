@@ -15,8 +15,11 @@
 #endif
 constexpr bool DEMO_MODE=TURRET_DEMO_MODE;
 // Keep true while using provisional trajectory values: elevation can move in
-// physical mode after homing, but the pump is blocked and holds at the aim angle.
-constexpr bool AIM_ONLY=true;
+// physical mode after homing, including a dry vertical sweep, but pump is blocked.
+#ifndef TURRET_AIM_ONLY
+#define TURRET_AIM_ONLY true
+#endif
+constexpr bool AIM_ONLY=TURRET_AIM_ONLY;
 constexpr uint32_t DEMO_MOTION_MS=1000, DEMO_FRAME_MS=100;
 // Explicit MOCK_START is accepted ONLY in DEMO_MODE and never writes wheel GPIO.
 // Wheel diameter is confirmed; track width/counts are simulation examples only.
@@ -39,7 +42,10 @@ constexpr int START_PIN=RoverPins::START, HOME_PIN=RoverPins::HOME, PUMP_PIN=Rov
 constexpr bool ALLOW_SERIAL_START=true; // Pi starts homing after its camera/session handshake
 constexpr bool HOME_DIR_HIGH=RoverPins::HOME_DIR_HIGH, PUMP_ACTIVE_HIGH=true;
 
-constexpr bool CALIBRATED=false;
+#ifndef TURRET_CALIBRATED
+#define TURRET_CALIBRATED false
+#endif
+constexpr bool CALIBRATED=TURRET_CALIBRATED;
 // Match the actual motor, DRV8825 MODE wiring and motor-revolutions/nozzle-revolution.
 // Same full-step setting as StepperHomeTest. Confirm approximately 30 degrees in
 // that test before use; MODE0/1/2 must be LOW/unconnected for this setting.
@@ -57,6 +63,8 @@ constexpr uint32_t AIM_TIMEOUT_MS=3000;
 constexpr uint32_t STEP_INTERVAL_US=uint32_t(1000000.0f/(STEPS_PER_DEGREE*5.0f)), PULSE_US=5;
 constexpr uint32_t VISION_TIMEOUT_MS=1500, HOMING_TIMEOUT_MS=30000;
 constexpr uint32_t SHOOT_MS=3000, SETTLE_MS=500, CLEAR_MS=2000;
+constexpr uint32_t SWEEP_MAX_MS=15000;
+constexpr float SWEEP_MAX_SPAN_DEG=20, SWEEP_MIN_RATE=1, SWEEP_MAX_RATE=10;
 
 enum State { WAIT_START, HOMING, SEARCH, CHARACTERIZE, DRIVE,
              CALCULATE_AIM, SHOOT, FIRE_CHECK, FAULT, ALIGN_BASE, WAIT_RANGE, HOLD_AIM };
@@ -75,6 +83,9 @@ long position=0, target=0;
 float distanceM=0, confidence=0;
 uint32_t aimRequestId=0, aimRequestedAt=0;
 bool aimPending=false;
+bool sweepPlanReady=false, sweepActive=false;
+float sweepStartDeg=0, sweepEndDeg=0, sweepRateDegS=5;
+uint32_t sweepIntervalUs=0, sweepTimeoutMs=0;
 float aimDistanceM=0;
 uint32_t lastVisionReport=0;
 bool demoCamera=false, demoFire=false;
@@ -129,8 +140,19 @@ void pump(bool on) {
 // SERVICE FUNCTION: Stop the turret from moving.
 void stopMotion() { target=position; }
 
+long elevationSteps(float angle) {
+  long steps=lroundf((90.0f-angle)*STEPS_PER_DEGREE);
+  long minimumSteps=long(ceilf((90.0f-MAX_ANGLE)*STEPS_PER_DEGREE));
+  long maximumSteps=long(floorf((90.0f-MIN_ANGLE)*STEPS_PER_DEGREE));
+  if(steps<minimumSteps) steps=minimumSteps;
+  if(steps>maximumSteps) steps=maximumSteps;
+  return steps;
+}
+
 // SERVICE FUNCTION: Change the state and turn the pump off.
 void transition(State next) {
+  if(sweepActive && next!=SHOOT) Serial.println("SWEEP_STOP,PUMP_OFF");
+  if(next!=SHOOT) { sweepActive=false; sweepPlanReady=false; }
   pump(false); stopMotion(); stopBase(); state=next; entered=millis(); aimSet=false; aimPending=false;
   mockLeftSpeed=mockRightSpeed=0; baseUpdatedAt=millis();
   if(next==ALIGN_BASE) {
@@ -187,7 +209,9 @@ void acceptLine(char *line) {
   if(!strcmp(line,"CAPS")) {
     Serial.println("CAPS,FIRE,AIM_REQUEST,AIM_RESULT,AIM_ERROR,STOP,RANGE_WAIT_V1");
     if(AIM_ONLY || DEMO_MODE) Serial.println("CAPS,SAFE_AIM_V1");
+    if(!AIM_ONLY && CALIBRATED && !DEMO_MODE) Serial.println("CAPS,CALIBRATED_WET_V1");
     Serial.println("CAPS,BASE_ALIGN_V1,TRACK,TRACK_START");
+    Serial.println("CAPS,VERTICAL_SWEEP_V1");
     if(ALLOW_SERIAL_START && !DEMO_MODE) Serial.println("CAPS,PHYSICAL_START_V1");
     if(AIM_ONLY && !DEMO_MODE) Serial.println("CAPS,PRACTICE_AIM_V1");
     if(DEMO_MODE) Serial.println("CAPS,MOCK_BASE_V1,TARGET,MOCK_START");
@@ -320,15 +344,39 @@ void acceptLine(char *line) {
     }
     return;
   }
+  float planStart=0,planEnd=0,planRate=0; bool hasSweep=false,gotAim=false;
   used=0;
-  if(sscanf(line,"AIM_RESULT,%lu,%f%n",&replyId,&angle,&used)==2 && !line[used]) {
+  if(!strncmp(line,"AIM_SWEEP_RESULT,",17)) {
+    gotAim=sscanf(line,"AIM_SWEEP_RESULT,%lu,%f,%f,%f,%f%n",&replyId,&angle,
+                  &planStart,&planEnd,&planRate,&used)==5 && !line[used];
+    hasSweep=true;
+    if(!gotAim) { Serial.println("ERR,VERTICAL_SWEEP,MALFORMED"); return; }
+  } else gotAim=sscanf(line,"AIM_RESULT,%lu,%f%n",&replyId,&angle,&used)==2 && !line[used];
+  if(gotAim) {
     if(state!=CALCULATE_AIM || !aimPending || replyId!=aimRequestId) return;
     if(millis()-aimRequestedAt>=AIM_TIMEOUT_MS || !isfinite(angle) ||
        angle<MIN_ANGLE || angle>MAX_ANGLE) { transition(FAULT); return; }
     if(practiceAim && !practiceMeasurementReady()) { transition(WAIT_RANGE); return; }
     if(!targetVisible() || !targetInRange() || ((mockRun || trackingSession) && !baseAligned()) ||
        fabsf(distanceM-aimDistanceM)>0.05f) { transition(CHARACTERIZE); return; }
-    aimPending=false; aimAt(angle); aimSet=true;
+    if(hasSweep) {
+      bool valid=isfinite(planStart) && isfinite(planEnd) && isfinite(planRate) &&
+                 planStart>=MIN_ANGLE && planEnd<=MAX_ANGLE &&
+                 planStart<=angle && angle<=planEnd && planStart<planEnd &&
+                 planEnd-planStart<=SWEEP_MAX_SPAN_DEG+0.001f &&
+                 planRate>=SWEEP_MIN_RATE && planRate<=SWEEP_MAX_RATE;
+      long spanSteps=valid?elevationSteps(planStart)-elevationSteps(planEnd):0;
+      float duration=valid?spanSteps*1000.0f/(STEPS_PER_DEGREE*planRate):0;
+      if(!valid || spanSteps<=0 || duration>SWEEP_MAX_MS) {
+        Serial.println("ERR,VERTICAL_SWEEP,LIMITS_RATE_OR_RESOLUTION"); transition(FAULT); return;
+      }
+      sweepStartDeg=planStart; sweepEndDeg=planEnd; sweepRateDegS=planRate;
+      sweepIntervalUs=uint32_t(1000000.0f/(STEPS_PER_DEGREE*planRate));
+      sweepTimeoutMs=uint32_t(ceilf(duration))+1000;
+      Serial.printf("SWEEP_PLAN,%.4f_TO_%.4f_DEG,%.3f_DEG_S\n",planStart,planEnd,planRate);
+    }
+    sweepPlanReady=hasSweep;
+    aimPending=false; aimAt(hasSweep?planStart:angle); aimSet=true;
     return;
   }
   int detected=-1, consumed=0; float d=0,c=0;
@@ -431,7 +479,7 @@ void serviceStepper() {
   digitalWrite(DIR_PIN,(towardHome==HOME_DIR_HIGH)?HIGH:LOW);
   delayMicroseconds(3);
   digitalWrite(STEP_PIN,HIGH); pulseHigh=true; pulseStarted=micros();
-  nextStep=pulseStarted+STEP_INTERVAL_US;
+  nextStep=pulseStarted+((state==SHOOT && sweepActive)?sweepIntervalUs:STEP_INTERVAL_US);
   if(home) ++homeTravel;
   else position+=towardHome?-1:1;
 }
@@ -439,11 +487,7 @@ void serviceStepper() {
 // SERVICE FUNCTION: Set the angle the nozzle should point to.
 void aimAt(float angle) {
   long requestedSteps=lroundf((90.0f-angle)*STEPS_PER_DEGREE);
-  long minimumSteps=long(ceilf((90.0f-MAX_ANGLE)*STEPS_PER_DEGREE));
-  long maximumSteps=long(floorf((90.0f-MIN_ANGLE)*STEPS_PER_DEGREE));
-  target=requestedSteps;
-  if(target<minimumSteps) target=minimumSteps;
-  if(target>maximumSteps) target=maximumSteps;
+  target=elevationSteps(angle);
   Serial.printf("AIM_TARGET,%.4f,%ld_STEPS_FROM_90_DEG_HOME\n",angle,target);
   if(target!=requestedSteps)
     Serial.printf("AIM_LIMIT_QUANTIZED,%.4f_DEG_COMMAND\n",90.0f-target/STEPS_PER_DEGREE);
@@ -451,6 +495,14 @@ void aimAt(float angle) {
     demoMotionStarted=millis();
     Serial.printf("DEMO ACTION: simulate nozzle aiming to %.1f degrees for 1 second.\n",angle);
   }
+}
+
+void beginVerticalSweep() {
+  transition(SHOOT); // pump/base off before the elevation movement starts
+  sweepActive=true;
+  Serial.printf("SWEEP_BEGIN,VERTICAL_ONLY,%s\n",(AIM_ONLY || practiceAim)?"DRY_PUMP_OFF":"WET");
+  aimAt(sweepEndDeg);
+  pump(true); // AIM_ONLY and practice sessions always interlock this OFF
 }
 
 // SERVICE FUNCTION: Calculate the nozzle angle needed to reach the fire.
@@ -654,6 +706,7 @@ void serviceStateMachine() {
       }
       if(aimPending && millis()-aimRequestedAt>=AIM_TIMEOUT_MS) { transition(FAULT); break; }
       if(aimSet && motionDone()) {
+        if(sweepPlanReady) { beginVerticalSweep(); break; }
         // Explicit motor-free mock sessions retain the full simulated shot test.
         if(AIM_ONLY && !mockRun) {
           transition(HOLD_AIM); Serial.println("AIM_COMPLETE,PUMP_DISABLED");
@@ -670,7 +723,28 @@ void serviceStateMachine() {
       else if(fabsf(distanceM-aimDistanceM)>0.05f) transition(CHARACTERIZE);
       break;
     case SHOOT:
-
+      if(sweepActive) {
+        stopBase(); // no horizontal motion during spraying or dry practice
+        if(!visionFresh() || !targetVisible()) { transition(SEARCH); break; }
+        if(!rangeKnown) { transition(WAIT_RANGE); break; }
+        if(practiceAim && !practiceMeasurementReady()) { transition(WAIT_RANGE); break; }
+        if((trackingSession || mockRun) && !baseAligned()) { transition(ALIGN_BASE); break; }
+        if(!targetInRange() || fabsf(distanceM-aimDistanceM)>0.05f) { transition(CHARACTERIZE); break; }
+        if(elapsed(sweepTimeoutMs)) {
+          Serial.println("ERR,VERTICAL_SWEEP,TIMEOUT"); transition(FAULT); break;
+        }
+        if(motionDone()) {
+          pump(false); sweepActive=false;
+          if(AIM_ONLY || practiceAim) {
+            transition(HOLD_AIM);
+            Serial.println("SWEEP_COMPLETE,PUMP_DISABLED");
+            Serial.println("AIM_COMPLETE,PUMP_DISABLED");
+          } else {
+            transition(FIRE_CHECK); Serial.println("SWEEP_COMPLETE,PUMP_OFF");
+          }
+        }
+        break;
+      }
       if(!visionFresh() || !fire || !targetInRange() || ((mockRun || trackingSession) && !baseAligned())) transition(FIRE_CHECK);
       else if(elapsed(SHOOT_MS)) transition(FIRE_CHECK);
       break;
