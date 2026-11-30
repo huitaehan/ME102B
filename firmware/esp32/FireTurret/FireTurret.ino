@@ -150,7 +150,10 @@ void pump(bool on) {
 }
 
 // SERVICE FUNCTION: Stop the turret from moving.
-void stopMotion() { target=position; }
+// The post-home park move must finish even if vision changes state meanwhile
+// (e.g. RANGE_UNKNOWN -> Wait for valid distance). Fault/Homing still cancel it.
+bool parking=false;
+void stopMotion() { if(!parking) target=position; }
 
 long elevationSteps(float angle) {
   long steps=lroundf((90.0f-angle)*STEPS_PER_DEGREE);
@@ -165,6 +168,7 @@ long elevationSteps(float angle) {
 void transition(State next) {
   if(sweepActive && next!=SHOOT) Serial.println("SWEEP_STOP,PUMP_OFF");
   if(next!=SHOOT) { sweepActive=false; sweepPlanReady=false; }
+  if(next==FAULT || next==HOMING) parking=false;
   pump(false); stopMotion(); stopBase(); state=next; entered=millis(); aimSet=false; aimPending=false;
   mockLeftSpeed=mockRightSpeed=0; baseUpdatedAt=millis();
   if(next==ALIGN_BASE) {
@@ -513,6 +517,7 @@ void serviceStepper() {
 // SERVICE FUNCTION: Set the angle the nozzle should point to.
 void aimAt(float angle) {
   long requestedSteps=lroundf((90.0f-angle)*STEPS_PER_DEGREE);
+  parking=false; // a new aim replaces the park move and is cancellable as usual
   target=elevationSteps(angle);
   Serial.printf("AIM_TARGET,%.4f,%ld_STEPS_FROM_90_DEG_HOME\n",angle,target);
   if(target!=requestedSteps)
@@ -662,6 +667,7 @@ void serviceSearch() {   }
 // SERVICE FUNCTION: Run the current state and decide which state comes next.
 void serviceStateMachine() {
   if(!startRaw && !startStable) releasedBeforeStart=true;
+  if(parking && motionDone()) { parking=false; Serial.println("POST_HOME,PARKED"); }
   switch(state) {
     case WAIT_START:
 
@@ -677,6 +683,7 @@ void serviceStateMachine() {
         Serial.printf("HOME_CONTACT,OVERTRAVEL_%ld_STEPS\n",homeOvertravel);
         transition(SEARCH);
         aimAt(POST_HOME_ELEVATION_DEG);
+        parking=true; // finish this move even if vision changes state
         Serial.println("POST_HOME,LOWERING_TO_FORWARD_HORIZONTAL; wait for movement to finish");
       } else if(!DEMO_MODE && homeReady && !switchRaw && millis()-switchChanged>=HOME_HOLD_LOST_MS) {
         // Pushed and held, yet the switch opened: lever/mount problem, don't loop.
@@ -705,7 +712,8 @@ void serviceStateMachine() {
       // resume characterization/alignment. An explicit no-fire frame can search.
       pump(false); stopMotion();
       if(visionFresh() && !fire) transition(SEARCH);
-      else if(targetVisible() && rangeKnown && (!practiceAim || practiceMeasurementReady())) transition(CHARACTERIZE);
+      // Don't start alignment/aiming until the post-home park move has finished.
+      else if(!parking && targetVisible() && rangeKnown && (!practiceAim || practiceMeasurementReady())) transition(CHARACTERIZE);
       break;
     case ALIGN_BASE:
       if(!targetVisible()) transition(SEARCH);

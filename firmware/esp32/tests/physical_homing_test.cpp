@@ -58,8 +58,15 @@ int main() {
   serviceStepper(); mockMillis+=3; serviceStepper();
   assert(pulseHigh && digitalValues[DIR_PIN]==!int(HOME_DIR_HIGH));
   mockMillis+=1; serviceStepper();
+  // Fire without valid depth during the park must not cancel it (this froze
+  // the nozzle at the switch), and valid range waits until it is parked.
+  char unknown[]="RANGE_UNKNOWN"; acceptLine(unknown);
+  assert(state==WAIT_RANGE && target==50 && parking);
+  fire=rangeKnown=true; lastVision=millis(); serviceStateMachine();
+  assert(state==WAIT_RANGE && target==50);
   position=target; switchRaw=switchStable=false;
   serviceStepper(); assert(digitalValues[ENABLE_PIN]==HIGH && !stepperEnabled);
+  serviceStateMachine(); assert(!parking && state==CHARACTERIZE);
 
   // A switch still pressed well into the park move is a fault, not permission
   // to continue all the way through the 90-degree move.
@@ -89,5 +96,5 @@ int main() {
   state=WAIT_START; startRaw=startStable=previousStart=false; releasedBeforeStart=true;
   mockLowPins[RoverPins::HOME_REQUEST]=true; checkStartButton();
   mockMillis+=31; checkStartButton(); serviceStateMachine(); assert(state==HOMING);
-  puts("PASS: disabled boot/idle, home release, held contact with overtravel, not-held fault, travel bounds and SCL request");
+  puts("PASS: disabled boot/idle, home release, held contact with overtravel, uncancellable park, not-held fault, travel bounds and SCL request");
 }
