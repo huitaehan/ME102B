@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include "MixedEncoders.h"
 #if defined(ARDUINO_ARCH_ESP32)
 #if !defined(ARDUINO_ADAFRUIT_FEATHER_ESP32_V2)
 #error Select Adafruit ESP32 Feather V2: pasted GPIO7/8 wiring is package-specific.
@@ -25,13 +26,8 @@ static_assert(LA>=32 && LB>=32 && RA>=32 && RB>=32 &&
               LA<=39 && LB<=39 && RA<=39 && RB<=39, "Atomic encoder sampling requires GPIO32..39");
 constexpr int START_PWM=30,MAX_PWM=60,END_PWM=35;
 constexpr uint32_t RUN_TIMEOUT_MS=25000,NO_PROGRESS_MS=1000,JOG_MS=800;
-DRAM_ATTR const int8_t transitions[16]={0,1,-1,0,-1,0,0,1,1,0,0,-1,0,-1,1,0};
-volatile int32_t counts[2]={0,0};
-volatile uint32_t badEdges[2]={0,0};
-volatile uint8_t previous[2]={0,0};
-#if defined(ARDUINO_ARCH_ESP32)
-portMUX_TYPE encoderMux=portMUX_INITIALIZER_UNLOCKED;
-#endif
+using MixedEncoders::counts;
+using MixedEncoders::badEdges;
 bool encodersReady=false,active=false,jog=false,settling=false;
 bool motorOnlyArmed=false,motorPulse=false;
 bool watching=false;
@@ -70,54 +66,23 @@ void setup();
 void loop();
 
 uint8_t IRAM_ATTR readAB(int a,int b) {
-#if defined(ARDUINO_ARCH_ESP32)
-  // All four encoder pins are in the GPIO32..39 input bank. Snapshot the bank
-  // ONCE rather than mixing two digitalRead samples taken at different times.
-  uint32_t levels=REG_READ(GPIO_IN1_REG);
-  return uint8_t((((levels>>(a-32))&1)<<1)|((levels>>(b-32))&1));
-#else
-  return (digitalRead(a)==HIGH?2:0)|(digitalRead(b)==HIGH?1:0);
-#endif
+  return MixedEncoders::readPair(a,b);
 }
 
-void IRAM_ATTR updateEncoder(int wheel,int a,int b) {
-#if defined(ARDUINO_ARCH_ESP32)
-  portENTER_CRITICAL_ISR(&encoderMux);
-#endif
-  uint8_t state=readAB(a,b);
-  uint8_t old=previous[wheel];
-  counts[wheel]+=transitions[(old<<2)|state];
-  if((old^state)==3) ++badEdges[wheel]; // skipped/invalid A/B transition
-  previous[wheel]=state;
-#if defined(ARDUINO_ARCH_ESP32)
-  portEXIT_CRITICAL_ISR(&encoderMux);
-#endif
-}
-void IRAM_ATTR leftISR() { updateEncoder(0,LA,LB); }
-void IRAM_ATTR rightISR() { updateEncoder(1,RA,RB); }
+void IRAM_ATTR leftISR() { MixedEncoders::leftISR(); }
+void IRAM_ATTR rightISR() { MixedEncoders::rightISR(); }
 
 void readCounts(int32_t &left,int32_t &right,uint32_t &badLeft,uint32_t &badRight) {
-#if defined(ARDUINO_ARCH_ESP32)
-  portENTER_CRITICAL(&encoderMux);
-#endif
-  left=counts[0]; right=counts[1]; badLeft=badEdges[0]; badRight=badEdges[1];
-#if defined(ARDUINO_ARCH_ESP32)
-  portEXIT_CRITICAL(&encoderMux);
-#endif
+  auto values=MixedEncoders::snapshot();
+  left=values.left; right=int32_t(values.rightRaw); badLeft=values.leftBad; badRight=0;
 }
 
 void resetCounts() {
-#if defined(ARDUINO_ARCH_ESP32)
-  portENTER_CRITICAL(&encoderMux);
-#endif
-  counts[0]=counts[1]=0; badEdges[0]=badEdges[1]=0;
-  previous[0]=readAB(LA,LB); previous[1]=readAB(RA,RB);
-#if defined(ARDUINO_ARCH_ESP32)
-  portEXIT_CRITICAL(&encoderMux);
-#endif
+  MixedEncoders::reset();
 }
 
 void coast() {
+  MixedEncoders::setRightCommand(0); // coasting/manual motion has unknown direction
   digitalWrite(STBY,LOW);
   analogWrite(LPWM,0); analogWrite(RPWM,0);
   digitalWrite(L1,LOW); digitalWrite(L2,LOW); digitalWrite(R1,LOW); digitalWrite(R2,LOW);
@@ -149,6 +114,7 @@ void serviceWatch() {
 }
 
 void driveSelected(int pwm) {
+  MixedEncoders::setRightCommand(selected==1?direction:0);
   digitalWrite(selected==0?L1:R1,direction>0?HIGH:LOW);
   digitalWrite(selected==0?L2:R2,direction<0?HIGH:LOW);
   analogWrite(selected==0?RPWM:LPWM,255); // idle channel high impedance
@@ -161,8 +127,9 @@ void finish(const char *reason) {
   settling=true; coastStarted=millis();
   int32_t l,r; uint32_t bl,br; readCounts(l,r,bl,br);
   int64_t delta=int64_t(selected==0?l:r)-initialCount;
-  Serial.printf("DONE,%s,%s,DELTA_%lld_COUNTS,CPR_%ld,BAD_%lu,DISARMED\n",selected==0?"L":"R",reason,
-                (long long)delta,countsPerRev[selected],(unsigned long)(selected==0?bl:br));
+  Serial.printf("DONE,%s,%s,DELTA_%lld_COUNTS,CPR_%ld,BAD_%lu,MODE_%s,DISARMED\n",selected==0?"L":"R",reason,
+                (long long)delta,countsPerRev[selected],(unsigned long)(selected==0?bl:br),
+                selected==0?"X4_AB":"X1_B_NO_AB_CHECK");
 }
 
 void serviceRun() {
@@ -221,9 +188,13 @@ void acceptLine(char *line) {
   }
   if(!strcmp(line,"READ")) {
     int32_t l,r; uint32_t bl,br; readCounts(l,r,bl,br);
-    Serial.printf("ENC,L_%ld,R_%ld,BAD_L_%lu,BAD_R_%lu,AB_L_%d%d,AB_R_%d%d\n",
-      (long)l,(long)r,(unsigned long)bl,(unsigned long)br,digitalRead(LA),digitalRead(LB),digitalRead(RA),digitalRead(RB));
-    Serial.printf("CONFIG,CPR_L_%ld,CPR_R_%ld,RIGHT_ZERO_MEANS_UNCALIBRATED\n",countsPerRev[0],countsPerRev[1]); return;
+    Serial.printf("ENC,L_%ld,R_%ld,BAD_L_%lu,BAD_R_NA,AB_L_%d%d,AB_R_%d%d\n",
+      (long)l,(long)r,(unsigned long)bl,digitalRead(LA),digitalRead(LB),digitalRead(RA),digitalRead(RB));
+    auto values=MixedEncoders::snapshot();
+    Serial.printf("RIGHT_B_ONLY,RAW_PULSES_%lu,CMD_EST_%lld,UNKNOWN_DIR_PULSES_%lu,CMD_SIGN_%d; BAD_R not available\n",
+      (unsigned long)values.rightRaw,(long long)values.rightEstimate,
+      (unsigned long)values.rightUnknown,values.rightDirection);
+    Serial.printf("CONFIG,CPR_L_%ld_X4_AB,CPR_R_%ld_X1_B,RIGHT_ZERO_MEANS_UNCALIBRATED\n",countsPerRev[0],countsPerRev[1]); return;
   }
   if(watching) { Serial.println("WATCH_ACTIVE,MOTORS_OFF; wait ten seconds or STOP"); return; }
   if(active) { finish("COMMAND_DURING_MOTION"); return; }
@@ -271,14 +242,8 @@ void acceptLine(char *line) {
   if(!strcmp(line,"ENCODERS")) {
     if(encodersReady) { Serial.println("ENCODERS_ALREADY_ENABLED"); return; }
     pinMode(LA,INPUT); pinMode(LB,INPUT); pinMode(RA,INPUT); pinMode(RB,INPUT);
-    resetCounts();
-#if defined(ARDUINO_ARCH_ESP32)
-    attachInterrupt(digitalPinToInterrupt(LA),leftISR,CHANGE);
-    attachInterrupt(digitalPinToInterrupt(LB),leftISR,CHANGE);
-    attachInterrupt(digitalPinToInterrupt(RA),rightISR,CHANGE);
-    attachInterrupt(digitalPinToInterrupt(RB),rightISR,CHANGE);
-#endif
-    encodersReady=true; Serial.println("ENCODERS_ENABLED,X4_AB_EDGES; motor outputs remain off"); return;
+    MixedEncoders::begin();
+    encodersReady=true; Serial.println("ENCODERS_ENABLED,L_X4_AB,R_X1_B_GPIO37; GPIO36 ignored; motors OFF"); return;
   }
   if(!strcmp(line,"ZERO")) { coast(); calibrating=-1; resetCounts(); Serial.println("ENCODERS_ZEROED"); return; }
   if(!strcmp(line,"CAL,L") || !strcmp(line,"CAL,R")) {
@@ -297,7 +262,8 @@ void acceptLine(char *line) {
       Serial.println("ERR,INVALID_CALIBRATION_CHECK_AB_SIGNALS_AND_REPEAT_CAL"); calibrating=-1; return;
     }
     countsPerRev[calibrating]=long(value);
-    Serial.printf("CPR_MEASURED,%s,%ld_X4_COUNTS_PER_WHEEL_REV\n",calibrating==0?"L":"R",long(value));
+    Serial.printf("CPR_MEASURED,%s,%ld_%s_COUNTS_PER_WHEEL_REV\n",calibrating==0?"L":"R",long(value),
+                  calibrating==0?"X4_AB":"X1_B");
     calibrating=-1; return;
   }
   if(!strcmp(line,"ARM,L") || !strcmp(line,"ARM,R")) {
@@ -310,7 +276,7 @@ void acceptLine(char *line) {
     char *end=nullptr; errno=0; long value=strtol(line+6,&end,10);
     if(errno || *end || value<8 || value>1000000) { coast(); Serial.println("ERR,CPR_MUST_BE_MEASURED_8_TO_1000000"); return; }
     coast(); countsPerRev[line[4]=='L'?0:1]=value;
-    Serial.printf("CPR_SET,%c,%ld_X4_COUNTS_PER_WHEEL_REV\n",line[4],value); return;
+    Serial.printf("CPR_SET,%c,%ld_%s_COUNTS_PER_WHEEL_REV\n",line[4],value,line[4]=='L'?"X4_AB":"X1_B"); return;
   }
   bool isJog=!strncmp(line,"JOG,",4),isRev=!strncmp(line,"REV,",4);
   bool runFormat=false; int requestedFixedPwm=0;
@@ -334,7 +300,7 @@ void acceptLine(char *line) {
     if(!encodersReady || motorOnlyArmed || armed!=wheel) { coast(); Serial.println("ERR,ARM_MATCHING_WHEEL_FIRST"); return; }
     if(isRev && countsPerRev[wheel]==0) { coast(); Serial.println("ERR,MEASURE_WHEEL_CPR_FIRST"); return; }
     int32_t l,r; uint32_t bl,br; readCounts(l,r,bl,br);
-    if(bl || br) { coast(); Serial.println("ERR,INVALID_AB_EDGES_CHECK_WIRING_THEN_ZERO"); return; }
+    if(wheel==0 && bl) { coast(); Serial.println("ERR,INVALID_AB_EDGES_CHECK_WIRING_THEN_ZERO"); return; }
     coast(); selected=wheel; initialCount=wheel==0?l:r; direction=line[6]=='-'?-1:1;
     motorPulse=false; fixedRunPwm=requestedFixedPwm;
     jog=isJog; active=true; started=lastProgressAt=lastPrint=millis(); bestProgress=0;
@@ -353,11 +319,12 @@ void setup() {
   const int wheelPins[]={L1,L2,LPWM,R1,R2,RPWM};
   for(int pin:wheelPins) { digitalWrite(pin,LOW); pinMode(pin,OUTPUT); }
   coast(); Serial.begin(115200);
-  Serial.println("WHEEL ENCODER TEST V5; INPUT_MONITOR; PASTED PIN MAP; stepper/pump OFF");
+  Serial.println("WHEEL ENCODER TEST V6; LEFT_X4_AB; RIGHT_X1_B_GPIO37; stepper/pump OFF");
   Serial.printf("CONFIG,CPR_L_%ld_MEASURED_APPROX,CPR_R_%ld_UNCALIBRATED; nominal specification was %ld\n",
                 countsPerRev[0],countsPerRev[1],EXPECTED_COUNTS_PER_WHEEL_REV);
   Serial.println("Verify encoder 3.3V levels first. ENCODERS; CAL,L; hand-turn exactly once; READ; CAL_DONE");
   Serial.println("Then ARM,L; REV,L,1 (or JOG,L,1). Repeat for R. No automatic start.");
+  Serial.println("Right: CAL,R; turn exactly once continuously in ONE direction; CAL_DONE. Recalibrate; do not reuse X4 CPR.");
   Serial.println("Optional fixed PWM with encoder checks: JOG,L,1,50 or REV,L,1,50 (30..60/255).");
   Serial.println("No-motion input diagnostic: ENCODERS then WATCH,R; hand-turn for ten seconds; paste WATCH_END.");
   Serial.println("Independent motor test: ARM_MOTOR,L; MOTOR,L,50,200. Encoder errors do not stop this TIME-LIMITED pulse.");

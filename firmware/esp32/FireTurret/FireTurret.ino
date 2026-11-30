@@ -6,6 +6,7 @@
 #include <string.h>
 #include "RoverPins.h"
 #include "BaseDrive.h"
+#include "MixedEncoders.h"
 #if defined(ARDUINO_ARCH_ESP32) && !defined(ARDUINO_ADAFRUIT_FEATHER_ESP32_V2)
 #error Select Adafruit ESP32 Feather V2: current GPIO7/8 wiring is package-specific.
 #endif
@@ -123,6 +124,7 @@ void stopBase() {
   if(wheelPulseActive) wheelLastStop=millis();
   wheelPulseActive=false; wheelLeftDuty=wheelRightDuty=0;
   if(DEMO_MODE) return;
+  MixedEncoders::setRightCommand(0);
   digitalWrite(RoverPins::WHEEL_STBY,LOW);
   analogWrite(RoverPins::LEFT_PWM,0); analogWrite(RoverPins::RIGHT_PWM,0);
   digitalWrite(RoverPins::LEFT_IN1,LOW); digitalWrite(RoverPins::LEFT_IN2,LOW);
@@ -429,6 +431,12 @@ void reportVision() {
   if(millis()-lastVisionReport<500) return;
   lastVisionReport=millis();
   Serial.printf("VISION,%d,%d,%d\n",int(fire),int(rangeKnown),int(visionFresh()));
+  if(!DEMO_MODE && MixedEncoders::enabled) {
+    auto values=MixedEncoders::snapshot();
+    Serial.printf("ENCODER,L_X4_%ld,L_BAD_%lu,R_B_X1_%lu,R_CMD_EST_%lld,R_UNKNOWN_DIR_%lu\n",
+      (long)values.left,(unsigned long)values.leftBad,(unsigned long)values.rightRaw,
+      (long long)values.rightEstimate,(unsigned long)values.rightUnknown);
+  }
 }
 
 // EVENT CHECKER: Check if all requested motor steps are finished.
@@ -580,6 +588,7 @@ void servicePhysicalBase() {
     digitalWrite(RoverPins::LEFT_IN2,wheelLeftDuty<0?HIGH:LOW);
     digitalWrite(RoverPins::RIGHT_IN1,wheelRightDuty>0?HIGH:LOW);
     digitalWrite(RoverPins::RIGHT_IN2,wheelRightDuty<0?HIGH:LOW);
+    MixedEncoders::setRightCommand(wheelRightDuty*RoverPins::RIGHT_FORWARD_SIGN);
     // Both inputs LOW and PWM HIGH leave the unused channel unpowered/coasting.
     analogWrite(RoverPins::LEFT_PWM,wheelLeftDuty?abs(wheelLeftDuty):255);
     analogWrite(RoverPins::RIGHT_PWM,wheelRightDuty?abs(wheelRightDuty):255);
@@ -790,6 +799,8 @@ void setup() {
     pinMode(STEP_PIN,OUTPUT); digitalWrite(STEP_PIN,LOW);
     pinMode(DIR_PIN,OUTPUT); pinMode(ENABLE_PIN,OUTPUT);
     digitalWrite(ENABLE_PIN,HIGH); // WAIT_START never energizes the stepper
+    MixedEncoders::begin();
+    Serial.println("ENCODERS,L_X4_AB_GPIO34_39,R_X1_B_GPIO37; right direction is commanded, GPIO36 ignored");
   }
   Serial.println(DEMO_MODE?"BOOT CHECK 2: actuator setup skipped in demo":
                           "BOOT CHECK 2: PASTED pins; wheel/pump OFF; stepper disabled"); Serial.flush();

@@ -27,6 +27,13 @@ with the old menu does not establish accurate encoder positioning.
 
 ## One wheel revolution with encoder feedback
 
+**Current V6 mode:** left GPIO34/39 uses x4 quadrature; right GPIO37 B uses x1
+rising-edge counting because right A36 is faulty. Recalibrate right CPR with
+CAL,R / one continuous hand revolution / CAL_DONE. Do not reuse right x4 CPR.
+Raw right pulses are separate from the command-signed estimate; coasting/hand
+direction is unknown. See [current mixed encoder instructions](ENCODERS.md).
+The older x4-on-both-wheels diagnostic history below is not the V6 right decoder.
+
 ### No-meter input monitor (V5)
 
 For zero counts after a claimed right hand-turn, V5 adds an independent raw GPIO

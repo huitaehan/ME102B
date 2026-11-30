@@ -16,6 +16,10 @@ Confirmed by the project owner:
   mount rigidity remain unmeasured/unconfirmed. Use this as a calibration sanity
   check, not a complete transform. Do not directly substitute it for
   `t_depth_to_ai_m`: D435i RGB and depth origins differ.
+- Turret mounting measured 2026-11-29: elevation pivot 140 mm above and 105 mm
+  behind the camera; nozzle 84 mm from pivot to exit. RealSense centre is about
+  275 mm above ground; target height 300 mm. Entered in
+  vision/turret_angle_config.json (offsets assumed measured from the RealSense centre).
 - An optional D435i-RGB CPU detector is an alternative, not the preferred pipeline.
   IMU data is not used by the current code.
 - NEMA17 controls nozzle elevation. Robot drive motors provide horizontal aiming.
@@ -29,7 +33,7 @@ Confirmed by the project owner:
   for 3/4 mm shafts. Motor voltage/gear ratio/shaft fit still need confirmation.
 - Chassis confirmed by owner: two independently driven DC wheels with a passive
   rear caster for support. Base alignment powers one wheel forward per turn pulse.
-- Each drive motor has encoder A/B signals (quadrature). Supply voltage, signal
+- Each drive motor has encoder A/B signals (quadrature). Supply voltage/signal
   levels were initially unknown; owner now confirms 3.3 V compatible A/B levels
   and 12 V wheel motors. Owner specifies 11 pulses/motor revolution and 40:1 gear
   ratio. Assuming full channel cycles, expected x4 decoding is 1760 counts per
@@ -40,6 +44,10 @@ Confirmed by the project owner:
   left test produced an invalid A/B transition; noise/missed-edge cause is not yet
   identified. Do not treat the reported angle from that faulty run as accurate.
   Encoder A/B are feedback inputs to ESP32, separate from TB6612 motor outputs.
+- Current decoder: left GPIO34/39 remains x4; failed right A36 is ignored and
+  right B37 uses x1 rising-edge counting. Right sign is inferred only during
+  commanded movement; manual/coasting pulse direction is unknown. Recalibrate
+  right pulses/revolution before using it for distance. See firmware/esp32/ENCODERS.md.
 - Start switch: GPIO14 to GND; SCL/GPIO20 is also a start/re-home request.
 - Physical turret limit switch: SDA/GPIO22 to NO, GND to COM.
 - Flame sensors removed: fire confirmation comes from Pi vision. GPIO34 is now

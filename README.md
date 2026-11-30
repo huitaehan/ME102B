@@ -229,14 +229,15 @@ offsets and rotating nozzle length. Its editable settings are in
 are `null` and prevent calculation; zero is accepted only when explicitly entered.
 All lengths/heights are metres, speed is m/s and angles are degrees.
 
-Current provisional example (not measured calibration): target 0.30 m above
-ground; nozzle 0.10 m behind and 0.20 m above the camera. The temporary model
-puts the elevation pivot at the nozzle exit (`pivot_to_nozzle_exit_m=0`), so these
-are also the configured camera-to-pivot offsets. Additional example assumptions
-are camera height 0.20 m, zero sideways offset, jet speed 5 m/s and limits 5-85
-degrees. Thus the modeled nozzle height is 0.40 m above ground. Replace the pivot
-offset/length together once actual rotation geometry is known; a real nonzero
-nozzle length makes its camera-relative exit position change with elevation.
+Measured mounting geometry (owner, 2026-11-29): the elevation pivot is 105 mm
+behind and 140 mm above the camera (`camera_to_pivot_forward_m=-0.105`,
+`camera_to_pivot_up_m=0.140`), and the nozzle is 84 mm from pivot to exit
+(`pivot_to_nozzle_exit_m=0.084`). The exit therefore moves with elevation:
+it sits at pivot + 0.084*(cos(theta), sin(theta)). Target height is 0.30 m and
+the RealSense centre is about 0.275 m above ground (`camera_height_m=0.275`), so
+the pivot is 0.415 m above ground. The pivot offsets are taken from that same
+RealSense centre. Remaining provisional assumptions are zero sideways offset and
+jet speed 5 m/s; limits are -30..85 degrees.
 
 - `target_height_m`: desired water impact point above ground, currently a constant.
 - `camera_height_m`: camera origin above the same ground datum.
@@ -405,11 +406,13 @@ than silently replaced by a high lob. For normal low-arc aiming it first tries
 0 degrees, but only accepts it when predicted water height at the target falls
 within target_height_tolerance_m (provisionally +/-1cm). Otherwise it solves
 the low trajectory. Configured limits are now -30..85 degrees in both real and
-practice modes, matching the owner's confirmed downward travel. With the provisional configuration, a
-38.13cm camera range needs about -6.40 degrees on the low branch, now allowed;
-the former 84.66-degree fallback is not used. A horizontal
-shot there passes approximately 5.5cm above the configured target, so raising
-elevation cannot supply the direct hit; downward aim can. Actual geometry/speed still need measurement.
+practice modes, matching the owner's confirmed downward travel. With the measured
+mounting geometry and remaining provisional values, a 38.13cm camera range is
+0.486 m from the pivot; a horizontal shot there passes about 8.3cm above the
+0.30 m target, outside the +/-1cm tolerance, so the low trajectory is solved:
+about -9.6 degrees (downward), within the -30 degree limit. (The earlier
+placeholder geometry needed about -6.40 degrees at that range.) Jet speed still
+needs measurement.
 
 Protocol at 115200 baud, newline terminated:
 

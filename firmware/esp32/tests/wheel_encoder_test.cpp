@@ -50,7 +50,8 @@ int main() {
   send("ENCODERS");
   cycle(0); assert(counts[0]==4 && badEdges[0]==0);
   cycle(0,false); assert(counts[0]==0); // x4 decoding reverses, no accumulated false travel
-  cycle(1,false); assert(counts[1]==-4);
+  cycle(1,false); assert(counts[1]==1); // one B rising edge; actual direction is unknown
+  assert(MixedEncoders::snapshot().rightUnknown==1);
   send("ZERO"); assert(counts[0]==0 && counts[1]==0);
   send("CAL,L");
   for(int i=0;i<440;++i) cycle(0);
@@ -66,10 +67,15 @@ int main() {
   // Report actual extra movement after coast instead of claiming an exact 360 deg.
   cycle(0); settle(); assert(strstr(Serial.lastLine,"ESTIMATED_")!=nullptr);
   send("ZERO"); send("ARM,R"); send("REV,R,-1"); disabled(); // right uncalibrated
-  send("CPR,R,1760"); send("ARM,R"); send("REV,R,-1");
+  send("CPR,R,440"); send("ARM,R"); send("REV,R,-1");
   assert(active && digitalValues[R1]==LOW && digitalValues[R2]==HIGH);
   for(int i=0;i<440;++i) { ++mockMillis; cycle(1,false); serviceRun(); }
   disabled(); settle();
+  send("ZERO"); send("CAL,R");
+  for(int i=0;i<630;++i) cycle(1);
+  send("CAL_DONE"); assert(countsPerRev[1]==630 && calibrating==-1);
+  assert(MixedEncoders::snapshot().rightEstimate==0);
+  assert(MixedEncoders::snapshot().rightUnknown==630); // hand direction not guessed
   send("ZERO"); send("ARM,L"); send("REV,L,1");
   mockMillis+=NO_PROGRESS_MS; serviceRun(); disabled(); settle();
   send("ZERO"); send("ARM,L"); send("REV,L,1");
@@ -105,5 +111,5 @@ int main() {
   mockMillis+=10000; serviceWatch(); assert(!watching);
   assert(strstr(Serial.lastLine,"WATCH_END")!=nullptr); disabled();
   send("WATCH,R"); send("STOP"); assert(!watching); disabled();
-  puts("PASS: x4 forward/reverse decoding, 1760 CPR, calibration, isolation, limits, no feedback, invalid edges, STOP, coast report");
+  puts("PASS: left x4, right B-only pulses, calibration, isolation, limits, no feedback, invalid left edges, STOP, coast report");
 }
