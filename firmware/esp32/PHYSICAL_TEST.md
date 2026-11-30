@@ -83,7 +83,8 @@ detection and depth to that surface; it does not validate real-flame depth.
 
 With wheels raised, verify a target on the left drives the right wheel forward
 and the left wheel backward (tank turn), and a target on the right the reverse.
-RIGHT_FORWARD_SIGN is -1 after the first raised-wheel test. The camera
+Both LEFT_FORWARD_SIGN and RIGHT_FORWARD_SIGN are -1 after the 2026-11-29 tests.
+If both wheels ever move the same way during a turn, one sign is wrong. The camera
 will not physically turn with raised wheels: manually rotate the whole supported
 chassis to follow the commanded turn, or STOP before its 15-second alignment
 timeout. Reset/restart for the next run. Use a clear floor test only after verifying
@@ -96,7 +97,8 @@ and STATE,11. The turret should move and then release. State 11 is a completed
 aim-only test, not an error. No physical forward approach or pumping will occur.
 
 Ctrl+C in the bridge sends STOP; wheels stop being commanded, pump remains off,
-and the stepper is disabled. Reset ESP32 before another bridge session. Coasting
+and the stepper is disabled. The next bridge start reboots the ESP32 through USB,
+so no Reset button press is needed. Coasting
 is not an instantaneous mechanical stop. The trajectory configuration still uses
 example dimensions and jet speed, so the calculated angle is not a verified hit.
 

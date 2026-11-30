@@ -125,6 +125,20 @@ def tracking_message(sequence, guidance, calibration):
             f'{guidance.confidence:.4f},{yaw:.3f}\n')
 
 
+def reset_esp32(link):
+    """Press the ESP32 Reset button in software through the USB auto-reset lines.
+
+    Ctrl+C sends STOP, which latches Fault until reset. Rebooting at the start of
+    each session clears that, so the next run starts from Wait for start with all
+    outputs off. DTR stays deasserted so GPIO0 is high and FireTurret boots
+    normally rather than entering the bootloader.
+    """
+    link.dtr = False
+    link.rts = True   # EN low: hold the ESP32 in reset
+    time.sleep(0.1)
+    link.rts = False  # release EN: reboot into the uploaded sketch
+
+
 def require_capabilities(link, required, timeout=10.0):
     """Query without changing controller state; refuse an incompatible protocol."""
     required = set(required)
@@ -279,6 +293,9 @@ def main(*, practice_aim=False):
                         help='Live elevation-only practice; firmware must disable wheels and pump')
     parser.add_argument('--point-aim-only', action='store_true',
                         help='Disable the default vertical sweep and stop at the calculated angle')
+    parser.add_argument('--no-esp32-reset', action='store_true',
+                        help='Do not reboot the ESP32 at startup; a Fault from a previous '
+                             'Ctrl+C then needs the Reset button')
     parser.add_argument('--allow-pump', action='store_true',
                         help='Explicit wet run; requires aligned base and calibrated wet firmware')
     args = parser.parse_args()
@@ -421,7 +438,10 @@ def main(*, practice_aim=False):
                 from bridge_preview import BridgePreview
             preview = BridgePreview(args.preview_port)
         link = serial.Serial(args.port, 115200, timeout=0.1, write_timeout=1)
-        time.sleep(2)  # Allow ESP32 USB auto-reset to finish.
+        if not args.no_esp32_reset:
+            print('ESP32: rebooting to clear any Fault from the previous session', flush=True)
+            reset_esp32(link)
+        time.sleep(2)  # Allow the ESP32 reboot to finish before the CAPS handshake.
         if args.turret_calibration is not None:
             require_capabilities(link, {'CALIBRATED_WET_V1'} if args.allow_pump else {'SAFE_AIM_V1'})
         if args.vertical_sweep:

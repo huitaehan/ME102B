@@ -24,6 +24,18 @@ class FakeSerial:
 
 
 class MockProtocolTests(unittest.TestCase):
+    def test_startup_reset_pulses_en_without_entering_bootloader(self):
+        events = []
+
+        class Lines:
+            def __setattr__(self, name, value):
+                events.append((name, value))
+
+        with patch.object(fire_serial_bridge.time, 'sleep', lambda s: events.append(('sleep', s))):
+            fire_serial_bridge.reset_esp32(Lines())
+        # DTR (GPIO0) deasserted first and kept so; RTS (EN) pulses low then releases.
+        self.assertEqual(events, [('dtr', False), ('rts', True), ('sleep', 0.1), ('rts', False)])
+
     def test_practice_handshake_requires_firmware_interlock(self):
         link = FakeSerial([b'CAPS,PRACTICE_AIM_V1,RANGE_WAIT_V1,SAFE_AIM_V1\n',
                            b'PRACTICE_READY,WHEELS_OFF,PUMP_OFF\n'])

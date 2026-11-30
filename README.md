@@ -171,7 +171,7 @@ keeps the pump off. Fresh valid range resumes characterization and alignment;
 no cached range or false no-fire observation is sent. Depth modes require the
 RANGE_WAIT_V1 capability: upload the updated FireTurret sketch before using them.
 Capture/serial errors and Ctrl+C still stop the bridge and send STOP, which latches
-ESP32 Fault and requires reset. RGB/depth frame acquisition, accuracy,
+ESP32 Fault; the next bridge start reboots the ESP32 automatically. RGB/depth frame acquisition, accuracy,
 fire association and full hardware operation have not been validated remotely.
 
 From the repository root, create a Python environment and install dependencies:
@@ -197,7 +197,8 @@ only works when firmware `ALLOW_SERIAL_START` is enabled for bench tests.
 The bridge defaults to `models/best.pt`; `--model` accepts another model path.
 Distance uses assumed flame height and calibrated focal length, so calibrate for
 your camera resolution and target. Ctrl+C sends STOP; firmware latches FAULT
-and requires reset and homing before reuse.
+until reset. Each bridge start reboots the ESP32 through the USB DTR/RTS reset
+lines (no button press), then homes again. `--no-esp32-reset` disables this.
 
 To run only the original webcam visualization:
 
@@ -309,7 +310,7 @@ described below; it is implemented but still needs hardware direction/PWM testin
 The example 7.3209-degree elevation corresponds to 735 microsteps from 90-degree
 home for a 200-step motor at 1/16 mode, or 46 full steps at full-step mode, both
 assuming 1:1 gearing. These counts are commands, not measured position feedback.
-Stop the bridge with Ctrl+C to send STOP; reset ESP32 before a new session.
+Stop the bridge with Ctrl+C to send STOP; the next bridge start reboots the ESP32 itself.
 
 To align the two-wheel/rear-caster base automatically, add `--align-base` to that
 command. Upload the current FireTurret first, verify each wheel's chassis-forward
@@ -330,8 +331,8 @@ Older/invalid sequence numbers do not refresh the control lease.
 In Align base, ESP32 makes tank (pivot) turns: for a left turn the right wheel
 drives forward and the left wheel backward at equal PWM; a right turn is the
 reverse. The base ideally pivots about the axle midpoint; slip and unequal motors
-still cause drift, corrected using fresh camera observations. Right wheel polarity
-is RIGHT_FORWARD_SIGN=-1, from the raised-wheel test. The shared forward
+still cause drift, corrected using fresh camera observations. Both wheel
+polarities are -1 (LEFT/RIGHT_FORWARD_SIGN), from the 2026-11-29 turn tests. The shared forward
 mapping requests equal logical PWM on both wheels; automatic forward approach
 remains disabled, and equal PWM does not guarantee straight travel.
 Starting settings are 45-65/255 PWM, 100-200 ms pulses, at least 300 ms coast

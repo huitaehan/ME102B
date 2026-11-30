@@ -73,5 +73,5 @@ ssh -N -L 8080:127.0.0.1:8080 robot1@robot1.local
 ```
 
 Use the current Pi IP if needed; open http://localhost:8080. Do not run a separate
-camera preview at the same time. Ctrl+C in the Pi bridge sends STOP. Reset ESP32
-before another session.
+camera preview at the same time. Ctrl+C in the Pi bridge sends STOP. The next
+start reboots the ESP32 through USB; no Reset button press is needed.

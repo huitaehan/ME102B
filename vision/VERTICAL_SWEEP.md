@@ -66,7 +66,7 @@ Stable camera/depth observations must remain available during preposition/sweep.
 STOP, faults, lost tracking/depth/alignment or a significant range change cancels
 the sweep and turns the pump OFF. A timeout faults. Aborted plans are discarded;
 they cannot resume from an old request. The driver releases after motion, following
-the owner's mechanical-hold assumption. Reset ESP32 between sessions.
+the owner's mechanical-hold assumption. Each bridge start reboots the ESP32 via USB.
 
 ## Actual water operation
 
