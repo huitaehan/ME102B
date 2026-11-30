@@ -57,6 +57,14 @@ constexpr float TURRET_GEAR_RATIO=1.0f;
 constexpr float STEPS_PER_DEGREE=MOTOR_FULL_STEPS_PER_REV*DRIVER_MICROSTEPS*TURRET_GEAR_RATIO/360.0f;
 constexpr float MIN_ANGLE=-30, MAX_ANGLE=85;
 constexpr float HOME_SEEK_MAX_DEG=90-MIN_ANGLE+10; // cover full travel plus search margin
+// After the first switch contact, keep the driver energized and push this much
+// further so the lever is held firmly closed. Releasing the driver at a light
+// touch let the lever spring push the nozzle off, repeating contact forever.
+// The 90-degree reference (position 0) stays at the contact point.
+constexpr float HOME_OVERTRAVEL_DEG=3.6f; // 2 full steps at 200 steps/rev, 1:1
+constexpr long HOME_OVERTRAVEL_STEPS=long(HOME_OVERTRAVEL_DEG*STEPS_PER_DEGREE+0.5f)>0?
+                                     long(HOME_OVERTRAVEL_DEG*STEPS_PER_DEGREE+0.5f):1;
+constexpr uint32_t HOME_HOLD_LOST_MS=100; // switch open this long after overtravel: fault
 constexpr float POST_HOME_ELEVATION_DEG=0; // forward, parallel to the ground
 static_assert(POST_HOME_ELEVATION_DEG>=MIN_ANGLE && POST_HOME_ELEVATION_DEG<=MAX_ANGLE,
               "Post-home elevation must be inside turret travel limits");
@@ -75,8 +83,8 @@ State state=WAIT_START;
 uint32_t entered=0, lastVision=0, frameId=0, checkFrame=0;
 uint32_t nextStep=0, pulseStarted=0, switchChanged=0, clearSince=0;
 bool pulseHigh=false, homed=false, fire=false, haveVision=false;
-bool stepperEnabled=false, homeReleasing=false;
-long homeTravel=0;
+bool stepperEnabled=false, homeReleasing=false, homeContact=false;
+long homeTravel=0, homeOvertravel=0;
 bool rangeKnown=false;
 bool switchRaw=false, switchStable=false;
 bool startRaw=false, startStable=false, previousStart=false;
@@ -167,7 +175,7 @@ void transition(State next) {
     physicalCheckedFrame=frameId;
   }
   if(next==HOMING) {
-    homed=false; homeTravel=0;
+    homed=false; homeTravel=0; homeContact=false; homeOvertravel=0;
     homeReleasing=digitalRead(HOME_PIN)==LOW;
     switchRaw=switchStable=homeReleasing; switchChanged=millis();
   }
@@ -464,7 +472,15 @@ void serviceStepper() {
   if(home && homeReleasing && !switchRaw && !switchStable) {
     homeReleasing=false; homeTravel=0;
   }
-  bool moving=home? (homeReleasing || !switchRaw):
+  // First raw contact while seeking latches. From then on the driver stays
+  // energized: push the short overtravel, then hold while the switch debounces.
+  if(home && !homeReleasing && switchRaw) homeContact=true;
+  bool pushing=home && homeContact && homeOvertravel<HOME_OVERTRAVEL_STEPS;
+  if(home && homeContact && !pushing) {
+    if(!stepperEnabled) { digitalWrite(ENABLE_PIN,LOW); stepperEnabled=true; }
+    return;
+  }
+  bool moving=home? (homeReleasing || !homeContact || pushing):
                        (homed && position!=target && state!=FAULT);
   if(!moving) {
     digitalWrite(ENABLE_PIN,HIGH); stepperEnabled=false;
@@ -490,7 +506,7 @@ void serviceStepper() {
   delayMicroseconds(3);
   digitalWrite(STEP_PIN,HIGH); pulseHigh=true; pulseStarted=micros();
   nextStep=pulseStarted+((state==SHOOT && sweepActive)?sweepIntervalUs:STEP_INTERVAL_US);
-  if(home) ++homeTravel;
+  if(home) { ++homeTravel; if(homeContact) ++homeOvertravel; }
   else position+=towardHome?-1:1;
 }
 
@@ -651,15 +667,23 @@ void serviceStateMachine() {
 
       if(startButtonPressed()) transition(HOMING);
       break;
-    case HOMING:
-
-      if(switchRaw && switchStable && !homeReleasing) {
-        position=target=0; homed=true;
+    case HOMING: {
+      // Physical: contact latched, overtravel pushed, driver still holding.
+      bool homeReady=DEMO_MODE? !homeReleasing :
+        (homeContact && homeOvertravel>=HOME_OVERTRAVEL_STEPS && !pulseHigh);
+      if(homeReady && switchRaw && switchStable) {
+        // Reference 0 = contact point; the nozzle is pressed slightly beyond it.
+        position=target=DEMO_MODE?0:-homeOvertravel; homed=true;
+        Serial.printf("HOME_CONTACT,OVERTRAVEL_%ld_STEPS\n",homeOvertravel);
         transition(SEARCH);
         aimAt(POST_HOME_ELEVATION_DEG);
         Serial.println("POST_HOME,LOWERING_TO_FORWARD_HORIZONTAL; wait for movement to finish");
+      } else if(!DEMO_MODE && homeReady && !switchRaw && millis()-switchChanged>=HOME_HOLD_LOST_MS) {
+        // Pushed and held, yet the switch opened: lever/mount problem, don't loop.
+        Serial.println("ERR,HOME_SWITCH_NOT_HELD_AFTER_OVERTRAVEL"); transition(FAULT);
       } else if(elapsed(HOMING_TIMEOUT_MS)) transition(FAULT);
       break;
+    }
     case SEARCH:
 
       if(!mockRun && startButtonPressed()) { transition(HOMING); break; }

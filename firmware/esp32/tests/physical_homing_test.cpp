@@ -29,11 +29,27 @@ int main() {
   mockLowPins[HOME_PIN]=false; switchRaw=switchStable=false;
   serviceStepper(); assert(!homeReleasing && homeTravel==0);
 
-  // Seek pauses immediately on raw contact while waiting for debounce.
+  // First contact keeps the driver energized and pushes a short overtravel
+  // toward home, even if the light touch bounces open. It is not yet homed.
+  assert(HOME_OVERTRAVEL_STEPS==2);
   switchRaw=true; switchStable=false;
-  serviceStepper(); assert(!stepperEnabled && !homed);
+  for(int i=0;i<HOME_OVERTRAVEL_STEPS;++i) {
+    if(i==1) switchRaw=false; // bounce during the push does not stop it
+    nextStep=micros(); serviceStepper();
+    assert(stepperEnabled && pulseHigh && digitalValues[DIR_PIN]==int(HOME_DIR_HIGH));
+    mockMillis+=1; serviceStepper(); assert(!pulseHigh);
+    serviceStateMachine(); assert(state==HOMING && !homed);
+  }
+  assert(homeContact && homeOvertravel==HOME_OVERTRAVEL_STEPS);
+  // After overtravel: hold (driver stays ON, no more steps) while debouncing.
+  switchRaw=true; switchStable=false; long travelled=homeTravel;
+  nextStep=micros(); serviceStepper(); serviceStepper();
+  assert(stepperEnabled && !pulseHigh && homeTravel==travelled &&
+         digitalValues[ENABLE_PIN]==LOW && !homed);
   switchStable=true; serviceStateMachine();
   assert(state==SEARCH && homed && POST_HOME_ELEVATION_DEG==0);
+  assert(position==-HOME_OVERTRAVEL_STEPS); // 90-degree reference stays at contact
+  nextStep=micros()+2000; // driver stayed on; the park move continues on schedule
   assert(target==lroundf(90*STEPS_PER_DEGREE));
   assert(target==50); // 200-step motor, full-step, 1:1: vertical to forward horizontal
   // A visible target cannot start characterization while the nozzle is parking.
@@ -62,9 +78,16 @@ int main() {
   assert(state==HOMING); // -30-degree position to the +90-degree home is in reach
   homeTravel=lroundf(HOME_SEEK_MAX_DEG*STEPS_PER_DEGREE); serviceStepper(); assert(state==FAULT);
 
+  // Pushed and held, but the switch still opens: fault instead of looping.
+  mockLowPins[HOME_PIN]=false; transition(HOMING);
+  homeContact=true; homeOvertravel=HOME_OVERTRAVEL_STEPS; pulseHigh=false;
+  serviceStateMachine(); assert(state==HOMING); // brief opening is tolerated
+  mockMillis+=HOME_HOLD_LOST_MS; serviceStateMachine();
+  assert(state==FAULT && !homed && digitalValues[ENABLE_PIN]==HIGH);
+
   // The separate SCL button requests a home only after a new debounced press.
   state=WAIT_START; startRaw=startStable=previousStart=false; releasedBeforeStart=true;
   mockLowPins[RoverPins::HOME_REQUEST]=true; checkStartButton();
   mockMillis+=31; checkStartButton(); serviceStateMachine(); assert(state==HOMING);
-  puts("PASS: disabled boot/idle, home release, contact, travel bounds and SCL request");
+  puts("PASS: disabled boot/idle, home release, held contact with overtravel, not-held fault, travel bounds and SCL request");
 }

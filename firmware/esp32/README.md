@@ -489,7 +489,7 @@ shooting. The controller does not persistently identify a particular flame.
 | Number | State | Behavior |
 |---|---|---|
 | 0 | Wait for start | Outputs stopped; wait for a new start press or explicit mock start. |
-| 1 | Homing | Establish 90-degree reference; timeout enters Fault. |
+| 1 | Homing | Seek the limit switch. On first contact the driver stays energized, pushes HOME_OVERTRAVEL_DEG (3.6 deg = 2 full steps) further and holds while the switch debounces; the contact point is the 90-degree reference. A switch that opens again after overtravel, or a timeout, enters Fault. |
 | 2 | Search | Complete back-off and monitor fresh camera fire; no physical scan. |
 | 3 | Characterize | Fresh fire and valid range advance to aiming or Drive; mock operation first requires base alignment. |
 | 4 | Drive | Pump off; physical drive service remains a placeholder. An in-range observation resumes Characterize. |
