@@ -74,7 +74,8 @@ is a separate diagnostic and does not send TARGET messages.
 
 The wheel's nominal diameter is 80 mm. **200 mm track width and 360 counts per
 wheel revolution are simulation placeholders, not measured JGA25-370 values.**
-For a left turn, only the right wheel is powered forward. The mock assumes an
+Physical alignment now uses tank turns; this motor-free mock still models the
+older one-wheel arc. For a left turn, only the right wheel is powered forward. The mock assumes an
 ideal arc about the idle left wheel. If wheel-centre spacing is `b` and the left
 turn is `theta` radians:
 

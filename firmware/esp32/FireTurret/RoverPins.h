@@ -11,7 +11,8 @@ constexpr int LEFT_IN1=19, LEFT_IN2=21, LEFT_PWM=7;
 constexpr int RIGHT_IN1=8, RIGHT_IN2=4, RIGHT_PWM=26;
 constexpr int WHEEL_STBY=25;
 // Set to +1/-1 after the individual wheel bench tests identify chassis-forward.
-constexpr int LEFT_FORWARD_SIGN=1, RIGHT_FORWARD_SIGN=1;
+// Right = -1: raised-wheel align test (2026-11-29) showed right wheel reversed.
+constexpr int LEFT_FORWARD_SIGN=1, RIGHT_FORWARD_SIGN=-1;
 static_assert((LEFT_FORWARD_SIGN==1 || LEFT_FORWARD_SIGN==-1) &&
               (RIGHT_FORWARD_SIGN==1 || RIGHT_FORWARD_SIGN==-1), "Wheel signs must be +1 or -1");
 // Pump TB6612: AIN1=3.3V, AIN2=GND, PWMA=3.3V. STBY controls on/off.

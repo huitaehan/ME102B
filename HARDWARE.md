@@ -32,7 +32,9 @@ Confirmed by the project owner:
 - Wheels: Pololu multi-hub 80 x 10 mm (80 mm nominal diameter), with inserts
   for 3/4 mm shafts. Motor voltage/gear ratio/shaft fit still need confirmation.
 - Chassis confirmed by owner: two independently driven DC wheels with a passive
-  rear caster for support. Base alignment powers one wheel forward per turn pulse.
+  rear caster for support. Base alignment uses tank turns: both wheels at equal
+  PWM in opposite directions per pulse. Right wheel polarity is reversed
+  (RIGHT_FORWARD_SIGN=-1), per the 2026-11-29 raised-wheel test.
 - Each drive motor has encoder A/B signals (quadrature). Supply voltage/signal
   levels were initially unknown; owner now confirms 3.3 V compatible A/B levels
   and 12 V wheel motors. Owner specifies 11 pulses/motor revolution and 40:1 gear

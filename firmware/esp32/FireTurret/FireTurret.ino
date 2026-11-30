@@ -29,6 +29,8 @@ constexpr float MOCK_TRACK_WIDTH_M=0.200f, MOCK_COUNTS_PER_WHEEL_REV=360.0f;
 constexpr float MOCK_MAX_TURN_DEG_S=30.0f, BASE_TOLERANCE_DEG=3.0f;
 constexpr uint32_t BASE_SETTLE_MS=500, BASE_TIMEOUT_MS=15000;
 // Starting values for VISUAL feedback, not calibrated wheel speed/RPM.
+// Tank turns rotate roughly twice as fast as the former one-wheel pulses at the
+// same PWM/duration; reduce TURN_MAX_PWM or pulse lengths if the base hunts.
 constexpr uint32_t TRACK_FRESH_MS=500, TURN_PAUSE_MS=300, TURN_SETTLE_MS=600;
 constexpr uint32_t TURN_MIN_PULSE_MS=100, TURN_MAX_PULSE_MS=200;
 constexpr uint32_t TURN_RETAIN_BEARING_MS=200; // permit ONE pulse through a short dropout
@@ -526,7 +528,7 @@ bool calculateAngle(float range,float &degrees) {
 // SERVICE FUNCTION: Leave driving blank until the drive system is added.
 void serviceDrive() {   }
 
-// SERVICE: visual-servo single-wheel turns. No forward approach or odometry.
+// SERVICE: visual-servo tank (pivot) turns. No forward approach or odometry.
 void reportBaseWait(const char *reason) {
   if(state!=ALIGN_BASE) return;
   if(strcmp(reason,lastBaseWaitReason) || millis()-lastBaseWaitAt>=1000) {
@@ -589,7 +591,8 @@ void servicePhysicalBase() {
     digitalWrite(RoverPins::RIGHT_IN1,wheelRightDuty>0?HIGH:LOW);
     digitalWrite(RoverPins::RIGHT_IN2,wheelRightDuty<0?HIGH:LOW);
     MixedEncoders::setRightCommand(wheelRightDuty*RoverPins::RIGHT_FORWARD_SIGN);
-    // Both inputs LOW and PWM HIGH leave the unused channel unpowered/coasting.
+    // Tank turns drive both channels. A zero-duty channel (Forward mapping only)
+    // would get both inputs LOW and PWM HIGH: unpowered/coasting.
     analogWrite(RoverPins::LEFT_PWM,wheelLeftDuty?abs(wheelLeftDuty):255);
     analogWrite(RoverPins::RIGHT_PWM,wheelRightDuty?abs(wheelRightDuty):255);
     digitalWrite(RoverPins::WHEEL_STBY,HIGH);

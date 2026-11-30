@@ -274,7 +274,7 @@ def main(*, practice_aim=False):
     parser.add_argument('--mock-base', action='store_true',
                         help='Send TARGET observations to DEMO_MODE ESP32; simulate all actuators/sensors')
     parser.add_argument('--align-base', action='store_true',
-                        help='Opt in to TB6612 single-wheel turn alignment using measured depth and fresh bearing')
+                        help='Opt in to TB6612 tank-turn alignment using measured depth and fresh bearing')
     parser.add_argument('--practice-aim', action='store_true', default=practice_aim,
                         help='Live elevation-only practice; firmware must disable wheels and pump')
     parser.add_argument('--point-aim-only', action='store_true',

@@ -25,6 +25,22 @@ static void stopped() {
   assert(pwmValues[RoverPins::LEFT_PWM]==0 && pwmValues[RoverPins::RIGHT_PWM]==0);
   assert(digitalValues[PUMP_PIN]==LOW);
 }
+static int logicalLeft() { return wheelLeftDuty*RoverPins::LEFT_FORWARD_SIGN; }
+static int logicalRight() { return wheelRightDuty*RoverPins::RIGHT_FORWARD_SIGN; }
+// Tank turn: equal duty, opposite chassis directions, both channels driven.
+// turn=+1 is a left turn (right wheel forward), -1 a right turn.
+static void tank(int turn) {
+  assert(wheelPulseActive);
+  assert((logicalRight()>0)==(turn>0) && logicalLeft()==-logicalRight());
+  assert(abs(wheelLeftDuty)>=TURN_MIN_PWM && abs(wheelLeftDuty)<=TURN_MAX_PWM);
+  assert(pwmValues[RoverPins::LEFT_PWM]==abs(wheelLeftDuty));
+  assert(pwmValues[RoverPins::RIGHT_PWM]==abs(wheelRightDuty));
+  assert(digitalValues[RoverPins::LEFT_IN1]==(wheelLeftDuty>0?HIGH:LOW));
+  assert(digitalValues[RoverPins::LEFT_IN2]==(wheelLeftDuty<0?HIGH:LOW));
+  assert(digitalValues[RoverPins::RIGHT_IN1]==(wheelRightDuty>0?HIGH:LOW));
+  assert(digitalValues[RoverPins::RIGHT_IN2]==(wheelRightDuty<0?HIGH:LOW));
+  assert(digitalValues[RoverPins::WHEEL_STBY]==HIGH);
+}
 static void startPulse(float yaw) {
   mockMillis+=TURN_PAUSE_MS; observe(yaw); servicePhysicalBase();
   assert(wheelPulseActive && wheelPulseDuration>=TURN_MIN_PULSE_MS && wheelPulseDuration<=TURN_MAX_PULSE_MS);
@@ -32,6 +48,8 @@ static void startPulse(float yaw) {
 int main() {
   BaseDemand forward=baseDemand(BaseMotion::Forward,50);
   assert(forward.left==50 && forward.right==50);
+  BaseDemand left=baseDemand(BaseMotion::Left,50), right=baseDemand(BaseMotion::Right,50);
+  assert(left.left==-50 && left.right==50 && right.left==50 && right.right==-50);
   setup(); stopped();
   observe(20); assert(!haveVision); // TRACK cannot activate without session handshake
   send("TRACK_START"); assert(trackingSession && state==WAIT_START);
@@ -40,21 +58,15 @@ int main() {
   homed=true; position=target=0; state=SEARCH; // simulate completed physical home
   serviceStateMachine(); serviceStateMachine(); assert(state==ALIGN_BASE);
   servicePhysicalBase(); // first fresh off-centre target can pulse immediately
-  assert(wheelPulseActive && wheelRightDuty>0);
+  tank(1);
   mockMillis+=wheelPulseDuration; servicePhysicalBase(); stopped();
-  startPulse(20);
-  assert(wheelLeftDuty==0 && wheelRightDuty>0); // logical forward signs are +1 here
-  assert(abs(wheelRightDuty)<=TURN_MAX_PWM);
-  assert(pwmValues[RoverPins::LEFT_PWM]==255);
-  assert(digitalValues[RoverPins::LEFT_IN1]==LOW && digitalValues[RoverPins::LEFT_IN2]==LOW);
+  startPulse(20); tank(1);
   uint32_t started=wheelPulseStarted, duration=wheelPulseDuration, lastFrame=frameId;
   send("TRACK,1,1,1,0.95,20"); send("TRACK,999,1,1,0.95,nan");
   assert(frameId==lastFrame && wheelPulseStarted==started && wheelPulseDuration==duration);
   mockMillis+=duration; servicePhysicalBase(); stopped();
   mockMillis+=TURN_PAUSE_MS; servicePhysicalBase(); stopped(); // cannot repeat old frame
-  startPulse(-20); assert(wheelLeftDuty>0 && wheelRightDuty==0);
-  assert(pwmValues[RoverPins::RIGHT_PWM]==255);
-  assert(digitalValues[RoverPins::RIGHT_IN1]==LOW && digitalValues[RoverPins::RIGHT_IN2]==LOW);
+  startPulse(-20); tank(-1);
   observe(20); servicePhysicalBase(); stopped(); // reversal requires a stopped pause
   startPulse(20);
   send("RANGE_UNKNOWN"); assert(state==WAIT_RANGE && !physicalAligned); stopped();
@@ -71,7 +83,7 @@ int main() {
   observe(20);
   observe(0, false); serviceStateMachine(); servicePhysicalBase();
   assert(fire && !haveBearing && !baseAligned() && state==ALIGN_BASE);
-  assert(wheelPulseActive && wheelRightDuty>0);
+  tank(1);
   uint32_t usedMeasurement=wheelCommandFrame;
   mockMillis+=wheelPulseDuration; servicePhysicalBase(); stopped();
   mockMillis+=TURN_PAUSE_MS; observe(0, false); servicePhysicalBase(); stopped();
@@ -101,5 +113,5 @@ int main() {
   state=WAIT_START; trackingSession=false; send("TRACK_START");
   mockMillis=UINT32_MAX-330; transition(ALIGN_BASE);
   startPulse(20); mockMillis+=wheelPulseDuration; servicePhysicalBase(); stopped();
-  puts("PASS: physical visual alignment, start gate, directions, fixed pulses, stale input, settling, aim, STOP");
+  puts("PASS: physical visual alignment, start gate, tank-turn directions, fixed pulses, stale input, settling, aim, STOP");
 }

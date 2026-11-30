@@ -81,12 +81,14 @@ physical START14 or SCL/HOME20 button. Show
 a fire target within the configured working range. A screen/printed fire can test
 detection and depth to that surface; it does not validate real-flame depth.
 
-With wheels raised, verify a target on the left powers only the right wheel
-forward, and a target on the right powers only the left wheel forward. The camera
+With wheels raised, verify a target on the left drives the right wheel forward
+and the left wheel backward (tank turn), and a target on the right the reverse.
+RIGHT_FORWARD_SIGN is -1 after the first raised-wheel test. The camera
 will not physically turn with raised wheels: manually rotate the whole supported
 chassis to follow the commanded turn, or STOP before its 15-second alignment
 timeout. Reset/restart for the next run. Use a clear floor test only after verifying
-wheel polarity. The idle wheel coasts, so turns are arcs and can translate the base.
+wheel polarity. Tank turns ideally pivot in place; slip and unequal motors can
+still translate the base slightly.
 
 Once the camera has three centred observations over at least 600ms within 3 degrees,
 expect AIM_REQUEST, Pi -> AIM_RESULT, AIM_TARGET, then AIM_COMPLETE,PUMP_DISABLED

@@ -327,9 +327,11 @@ offsets, positive left; with zero lateral offset this centres the target on the
 camera/nozzle heading. No-fire TRACK and RANGE_UNKNOWN retain distinct meanings.
 Older/invalid sequence numbers do not refresh the control lease.
 
-In Align base, ESP32 powers only the right wheel forward for a left turn, or only
-the left wheel forward for a right turn. The unused wheel coasts, so actual motion
-is an arc and is corrected using fresh camera observations. The shared forward
+In Align base, ESP32 makes tank (pivot) turns: for a left turn the right wheel
+drives forward and the left wheel backward at equal PWM; a right turn is the
+reverse. The base ideally pivots about the axle midpoint; slip and unequal motors
+still cause drift, corrected using fresh camera observations. Right wheel polarity
+is RIGHT_FORWARD_SIGN=-1, from the raised-wheel test. The shared forward
 mapping requests equal logical PWM on both wheels; automatic forward approach
 remains disabled, and equal PWM does not guarantee straight travel.
 Starting settings are 45-65/255 PWM, 100-200 ms pulses, at least 300 ms coast
@@ -342,7 +344,7 @@ measurement or authorize repeated pulses. An active pulse can finish its bounded
 duration through a brief detection dropout. New pulses need new measurements,
 and centring/aiming always need fresh detections. Loss of depth, STOP, faults or
 leaving Align base stop wheel commands; pulses expire locally without a Pi response.
-Short-brake PWM is used on the driven channel; the unused channel coasts. Both
+Short-brake PWM is used on both driven channels during a pulse. Both
 channels enter standby/coast between pulses, per the
 [TB6612 truth table](https://toshiba.semicon-storage.com/info/datasheet_en_20141001.pdf?did=10660).
 Coasting does not guarantee instantaneous mechanical stopping.

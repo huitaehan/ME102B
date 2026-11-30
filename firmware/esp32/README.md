@@ -426,9 +426,9 @@ After direction tests, connect verified encoder signals, measure counts per whee
 revolution and track width, implement measured turns, then return to vision.
 Physical visual turning is available with Pi `--align-base` (see root README).
 Set the header's LEFT_FORWARD_SIGN and RIGHT_FORWARD_SIGN after bench direction
-tests. Turning powers only the right wheel forward for a left turn and only the
-left wheel forward for a right turn, with the unused channel coasting. This is an
-arc rather than an in-place spin. The forward mapping requests equal logical PWM
+tests. Turning is a tank (pivot) turn: a left turn drives the right wheel forward
+and the left wheel backward at equal PWM, and a right turn the reverse, ideally
+spinning in place. The forward mapping requests equal logical PWM
 on both wheels, but automatic forward approach remains disabled.
 Turning uses 45-65/255 PWM in 100-200 ms pulses separated by fresh visual
 feedback and at least 300 ms coast; PWM is not encoder-controlled speed. Freshness
@@ -497,7 +497,7 @@ shooting. The controller does not persistently identify a particular flame.
 | 6 | Shoot | Vertical-only upward sweep, wheels stopped. Pump follows wet/dry interlocks and turns off at endpoint or interruption. Legacy point/mock shots retain the three-second timer. |
 | 7 | Fire check | Pump off; settle 500 ms. Fresh fire returns to Characterize; fresh no-fire frames spanning two seconds return to Search. Stale camera enters Fault. |
 | 8 | Fault | Pump off; stepper disabled. Reset is required. |
-| 9 | Align base | Mock simulation or opt-in real visual turning: bounded single-wheel pulses, fresh bearing, then settle; timeout enters Fault. |
+| 9 | Align base | Mock simulation or opt-in real visual turning: bounded tank-turn pulses, fresh bearing, then settle; timeout enters Fault. |
 | 10 | Wait for valid distance | Outputs stopped; wait for fresh valid range or explicit no-fire. |
 | 11 | Hold aim | AIM_ONLY session: pump off, hold the commanded elevation. Changed range returns to Characterize; target loss returns to Search; unknown depth pauses. |
 
