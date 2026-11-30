@@ -118,5 +118,9 @@ put mechanically. Moving it by hand invalidates the homed position.
   last 0.5 s (otherwise Wait for valid distance).
 - **`--point-aim-only`**: no sweep plan. Dry firmware goes Calculate and aim
   -> Hold aim; wet firmware shoots 3 s at the fixed angle, then Fire check.
+- **FireTurretScan sketch**: same states and transitions. In Search, after the
+  park move, the base pivots in step-and-look steps until the first fire frame
+  (then Search -> Characterize as above), or until an estimated 360 deg, 3 minutes
+  or no wheel motion, after which it waits in Search with wheels off.
 - **Demo/mock firmware** (`TURRET_DEMO_MODE=true`): `MOCK_START` goes
   Wait for start -> Search with simulated homing; all actuator outputs are off.

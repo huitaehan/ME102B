@@ -484,6 +484,39 @@ VISION,<fire 0/1>,<range-known 0/1>,<camera-fresh 0/1>
 It replaces the removed analog `FLAME` report. Stale values do not authorize
 shooting. The controller does not persistently identify a particular flame.
 
+## FireTurretScan: 360-degree search scan
+
+`FireTurretScan/FireTurretScan.ino` is FireTurret plus a search scan; the Pi
+command is unchanged (`main.py ... --align-base`). Upload one sketch or the other.
+After homing and the park move, while no fire is visible in Search, the base
+pivots (tank turn) in steps: 45/255 PWM for 100 ms, then it stops, coasts 300 ms
+and waits for at least 3 still camera frames and 800 ms in total before the next
+step. The first fire frame stops the scan; the rest of the sequence (Characterize,
+Align base, aim, sweep) is unchanged. Each new visit to Search starts a new scan,
+turning toward the side a fire was last seen if that was within 10 s (default left).
+
+Rotation is estimated from the left encoder (2520 x4 counts/wheel revolution,
+80 mm wheel) and `SCAN_TRACK_WIDTH_M` = 0.224 m, the measured distance between the
+two wheels' centre lines (about 7056 left counts per base revolution). If a "360"
+scan stops short of a full turn because of slip, increase it; if it goes past,
+decrease it. The scan stops, staying
+in Search with wheels off, after an estimated 360 degrees (`SCAN_COMPLETE,NO_FIRE`),
+after 3 minutes, or if 5 steps in a row move the encoder under 10 counts
+(`SCAN_STOPPED,NO_WHEEL_MOTION`). Press START/SCL to home and scan again. Serial
+lines: `SCAN_START`, `SCAN_STEP,n,LAST_x_DEG,TOTAL_y_DEG`. If steps are too large for
+reliable detection, reduce `SCAN_PULSE_MS`; if the base does not move, raise
+`SCAN_PWM`. RoverPins.h, BaseDrive.h and MixedEncoders.h are copies of FireTurret's;
+keep them identical. Host tests: `tests/search_scan_test.cpp`, `tests/base_only_scan_test.cpp`.
+
+**Base-only test mode** (`TURRET_BASE_ONLY_TEST true`, the current default in this
+sketch; `TURRET_AIM_ONLY true` too): START skips turret homing and goes straight
+to Search; the stepper is never enabled and the limit switch is ignored. The base
+scans, aligns on the first fire, then prints `BASE_ALIGNED,TEST_HOLD,...` and holds
+in Hold aim (state 11): it re-aligns if the fire moves and scans again if it is
+lost. No aim request is sent. The Pi still sees `STARTED,HOMING` (the bridge needs
+that acknowledgement) followed by `BASE_ONLY_TEST,TURRET_HOMING_SKIPPED`. Set
+`TURRET_BASE_ONLY_TEST false` for the full sequence.
+
 ## State descriptions
 
 | Number | State | Behavior |

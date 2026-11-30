@@ -35,6 +35,8 @@ Confirmed by the project owner:
   rear caster for support. Base alignment uses tank turns: both wheels at equal
   PWM in opposite directions per pulse. Both wheel polarities are reversed
   (LEFT_FORWARD_SIGN=RIGHT_FORWARD_SIGN=-1), per the 2026-11-29 turn tests.
+  Track width measured 2026-11-30: 224 mm between the wheels' centre lines
+  (used by the FireTurretScan 360-degree scan as SCAN_TRACK_WIDTH_M).
 - Each drive motor has encoder A/B signals (quadrature). Supply voltage/signal
   levels were initially unknown; owner now confirms 3.3 V compatible A/B levels
   and 12 V wheel motors. Owner specifies 11 pulses/motor revolution and 40:1 gear
