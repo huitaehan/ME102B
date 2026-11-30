@@ -71,6 +71,7 @@ static_assert(POST_HOME_ELEVATION_DEG>=MIN_ANGLE && POST_HOME_ELEVATION_DEG<=MAX
 constexpr float MIN_RANGE_M=0.10f, MAX_RANGE_M=2.0f;
 constexpr uint32_t AIM_TIMEOUT_MS=3000;
 
+// SOFTWARE TIMER SETTINGS: millis()/micros(), no timer ISR.
 constexpr uint32_t STEP_INTERVAL_US=uint32_t(1000000.0f/(STEPS_PER_DEGREE*5.0f)), PULSE_US=5;
 constexpr uint32_t VISION_TIMEOUT_MS=1500, HOMING_TIMEOUT_MS=30000;
 constexpr uint32_t SHOOT_MS=3000, SETTLE_MS=500, CLEAR_MS=2000;
@@ -129,6 +130,7 @@ bool baseAligned() {
          fabsf(baseErrorDeg())<=BASE_TOLERANCE_DEG;
 }
 
+// MOTOR CONTROL: wheels and pump.
 // SERVICE: coast both wheels. Never writes motor outputs in DEMO_MODE.
 void stopBase() {
   if(wheelPulseActive) wheelLastStop=millis();
@@ -165,6 +167,7 @@ long elevationSteps(float angle) {
 }
 
 // SERVICE FUNCTION: Change the state and turn the pump off.
+// STATE TRANSITIONS.
 void transition(State next) {
   if(sweepActive && next!=SHOOT) Serial.println("SWEEP_STOP,PUMP_OFF");
   if(next!=SHOOT) { sweepActive=false; sweepPlanReady=false; }
@@ -460,6 +463,7 @@ bool motionDone() { return position==target && !pulseHigh; }
 bool elapsed(uint32_t ms) { return millis()-entered>=ms; }
 
 // SERVICE FUNCTION: Send step pulses to move the turret motor.
+// MOTOR CONTROL: stepper STEP/DIR/EN.
 void serviceStepper() {
   if(DEMO_MODE) {
     pulseHigh=false;
@@ -668,11 +672,14 @@ void serviceSearch() {   }
 void serviceStateMachine() {
   if(!startRaw && !startStable) releasedBeforeStart=true;
   if(parking && motionDone()) { parking=false; Serial.println("POST_HOME,PARKED"); }
+  // STATE MACHINE: switch-case dispatch.
   switch(state) {
+
     case WAIT_START:
 
       if(startButtonPressed()) transition(HOMING);
       break;
+
     case HOMING: {
       // Physical: contact latched, overtravel pushed, driver still holding.
       bool homeReady=DEMO_MODE? !homeReleasing :
@@ -691,6 +698,7 @@ void serviceStateMachine() {
       } else if(elapsed(HOMING_TIMEOUT_MS)) transition(FAULT);
       break;
     }
+
     case SEARCH:
 
       if(!mockRun && startButtonPressed()) { transition(HOMING); break; }
@@ -699,6 +707,7 @@ void serviceStateMachine() {
       if(!mockRun && motionDone() && switchStable) { transition(FAULT); break; }
       if(motionDone() && targetVisible()) transition(CHARACTERIZE);
       break;
+
     case CHARACTERIZE:
 
       if(!targetVisible()) transition(SEARCH);
@@ -707,6 +716,7 @@ void serviceStateMachine() {
       else if((mockRun || trackingSession) && !baseAligned()) transition(ALIGN_BASE);
       else transition(targetInRange()?CALCULATE_AIM:DRIVE);
       break;
+
     case WAIT_RANGE:
       // Stay idle even if camera data goes stale. Only a fresh, valid range can
       // resume characterization/alignment. An explicit no-fire frame can search.
@@ -715,17 +725,20 @@ void serviceStateMachine() {
       // Don't start alignment/aiming until the post-home park move has finished.
       else if(!parking && targetVisible() && rangeKnown && (!practiceAim || practiceMeasurementReady())) transition(CHARACTERIZE);
       break;
+
     case ALIGN_BASE:
       if(!targetVisible()) transition(SEARCH);
       else if(elapsed(BASE_TIMEOUT_MS)) transition(FAULT);
       else if(baseAligned()) transition(CHARACTERIZE);
       break;
+
     case DRIVE:
 
       serviceDrive();
       if(!targetVisible()) transition(SEARCH);
       else if(targetInRange()) transition(CHARACTERIZE);
       break;
+
     case CALCULATE_AIM:
 
       if(!targetVisible()) { transition(SEARCH); break; }
@@ -757,6 +770,7 @@ void serviceStateMachine() {
         } else { transition(SHOOT); pump(true); }
       }
       break;
+
     case HOLD_AIM:
       pump(false);
       if(startButtonPressed()) { transition(HOMING); break; }
@@ -766,6 +780,7 @@ void serviceStateMachine() {
       else if(trackingSession && !baseAligned()) transition(ALIGN_BASE);
       else if(fabsf(distanceM-aimDistanceM)>0.05f) transition(CHARACTERIZE);
       break;
+
     case SHOOT:
       if(sweepActive) {
         stopBase(); // no horizontal motion during spraying or dry practice
@@ -792,6 +807,7 @@ void serviceStateMachine() {
       if(!visionFresh() || !fire || !targetInRange() || ((mockRun || trackingSession) && !baseAligned())) transition(FIRE_CHECK);
       else if(elapsed(SHOOT_MS)) transition(FIRE_CHECK);
       break;
+
     case FIRE_CHECK:
 
       if(!visionFresh()) { transition(FAULT); break; }
@@ -834,6 +850,7 @@ void setup() {
     pinMode(STEP_PIN,OUTPUT); digitalWrite(STEP_PIN,LOW);
     pinMode(DIR_PIN,OUTPUT); pinMode(ENABLE_PIN,OUTPUT);
     digitalWrite(ENABLE_PIN,HIGH); // WAIT_START never energizes the stepper
+    // EXTERNAL INTERRUPT INITIALIZATION: encoder GPIOs.
     MixedEncoders::begin();
     Serial.println("ENCODERS,L_X4_AB_GPIO34_39,R_X1_B_GPIO37; right direction is commanded, GPIO36 ignored");
   }
@@ -847,6 +864,7 @@ void setup() {
   Serial.println("BOOT CHECK 5: camera-only detection; no analog flame input"); Serial.flush();
   startRaw=startStable=previousStart=(digitalRead(START_PIN)==LOW || digitalRead(RoverPins::HOME_REQUEST)==LOW);
   releasedBeforeStart=!startRaw; startChanged=millis();
+  // SOFTWARE TIMER INITIALIZATION.
   entered=millis();
   if(DEMO_MODE) {
     Serial.println("DEMO MODE - actuator outputs disabled. Fire confirmation uses Pi vision.");

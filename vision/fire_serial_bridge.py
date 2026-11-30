@@ -96,6 +96,21 @@ def sweep_reply(request, reply, calibration):
         return f'AIM_ERROR,{request_id}\n'
 
 
+def vision_summary(guidance, calibration=None):
+    """Per-frame status line. Elevation is what an AIM_REQUEST for this exact
+    frame would be answered with (same calculator/limits), not the current
+    stepper position; the ESP32 only moves after its own request."""
+    text = (f'VISION: range={guidance.distance_m:.3f} m conf={guidance.confidence:.2f} '
+            f'bearing={guidance.yaw_error_deg:+.2f} deg')
+    if calibration is not None:
+        try:
+            aim = calculate_aim(guidance.distance_m, guidance.yaw_error_deg, calibration)
+            text += f' elevation={aim.elevation_deg:+.2f} deg'
+        except (ValueError, ArithmeticError) as exc:  # includes TargetUnreachable
+            text += f' elevation=none ({exc})'
+    return text
+
+
 def observation(boxes, flame_height_cm, focal_length_px):
     """Match repository's >0.40 threshold and pinhole distance estimate."""
     candidates = [b for b in boxes if float(b.conf[0]) > 0.40]
@@ -476,8 +491,7 @@ def main(*, practice_aim=False):
                 else:
                     print(guidance.diagnostic() if guidance else 'BASE_GUIDANCE,0,0,0', flush=True)
                 if guidance:
-                    print(f'VISION: range={guidance.distance_m:.3f} m '
-                          f'conf={guidance.confidence:.2f} bearing={guidance.yaw_error_deg:+.2f} deg', flush=True)
+                    print(vision_summary(guidance, args.turret_calibration), flush=True)
                 sequence += 1
                 message = depth_message(scene, sequence if args.mock_base else None)
             elif args.realsense:
@@ -513,6 +527,8 @@ def main(*, practice_aim=False):
                             last_depth_notice = time.monotonic()
                     else:
                         print(guidance.diagnostic() if guidance else 'BASE_GUIDANCE,0,0,0', flush=True)
+                    if guidance:
+                        print(vision_summary(guidance, args.turret_calibration), flush=True)
                     sequence += 1
                     message = depth_message(scene, sequence if args.mock_base else None)
                 elif args.base_guidance:

@@ -36,6 +36,21 @@ class MockProtocolTests(unittest.TestCase):
         # DTR (GPIO0) deasserted first and kept so; RTS (EN) pulses low then releases.
         self.assertEqual(events, [('dtr', False), ('rts', True), ('sleep', 0.1), ('rts', False)])
 
+    def test_vision_line_shows_the_elevation_the_pi_would_reply(self):
+        from turret_angle_calculator import calculate_aim
+        c = TurretCalibration(
+            target_height_m=.3, camera_height_m=.275, camera_to_pivot_forward_m=-.105,
+            camera_to_pivot_left_m=0, camera_to_pivot_up_m=.14, pivot_to_nozzle_exit_m=.084,
+            jet_speed_m_s=5, min_elevation_deg=-30, max_elevation_deg=85)
+        g = SimpleNamespace(distance_m=.962, confidence=.88, yaw_error_deg=-2.549)
+        expected = calculate_aim(.962, -2.549, c).elevation_deg
+        self.assertEqual(fire_serial_bridge.vision_summary(g, c),
+                         'VISION: range=0.962 m conf=0.88 bearing=-2.55 deg '
+                         f'elevation={expected:+.2f} deg')
+        self.assertNotIn('elevation', fire_serial_bridge.vision_summary(g))
+        weak = fire_serial_bridge.replace(c, jet_speed_m_s=.5)  # cannot reach 0.96 m
+        self.assertIn('elevation=none (', fire_serial_bridge.vision_summary(g, weak))
+
     def test_practice_handshake_requires_firmware_interlock(self):
         link = FakeSerial([b'CAPS,PRACTICE_AIM_V1,RANGE_WAIT_V1,SAFE_AIM_V1\n',
                            b'PRACTICE_READY,WHEELS_OFF,PUMP_OFF\n'])
